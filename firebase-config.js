@@ -5,8 +5,8 @@
 // ce sont les règles de sécurité (firestore.rules) qui protègent les données.
 // ============================================================
 window.ABAQUE_FIREBASE = {
-  apiKey: 'COLLEZ_ICI_VOTRE_apiKey',
-  authDomain: 'VOTRE-PROJET.firebaseapp.com',
-  projectId: 'VOTRE-PROJET',
-  appId: 'COLLEZ_ICI_VOTRE_appId'
+  apiKey: "AIzaSyADhGg3ekb7qJb6TGgYz53Vvhho5hhocP8",
+  authDomain: "abaque-monecole.firebaseapp.com",
+  projectId: "abaque-monecole",
+  appId: "1:944294684749:web:b11acc335a87bcb8c79404"
 };
