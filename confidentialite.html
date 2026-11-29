@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Abaque — Confidentialité</title>
+<link href="https://fonts.googleapis.com/css2?family=Lexend:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #14213d; --mut: #5b6478; --line: #d8deea; --blue: #1f5fbf; --bg: #f6f8fc; --note: #fff7e0; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.65 Lexend, system-ui, sans-serif; }
+  main { max-width: 760px; margin: 0 auto; padding: 24px 16px 60px; }
+  .sheet { background: #fff; border: 1px solid var(--line); border-radius: 16px; padding: 24px; }
+  h1 { font-size: 30px; line-height: 1.2; margin: 0 0 12px; }
+  h2 { font-size: 21px; margin: 28px 0 8px; }
+  a { color: var(--blue); }
+  .mut { color: var(--mut); font-size: 15px; }
+  .note { background: var(--note); border-radius: 10px; padding: 12px 14px; font-size: 15px; }
+  ul { padding-inline-start: 1.2em; }
+</style>
+</head>
+<body>
+<main><div class="sheet">
+  <h1>Confidentialité</h1>
+  <p class="note"><b>Modèle à compléter et à faire valider par la direction de l'établissement.</b> Ce texte décrit le fonctionnement technique d'Abaque ; ce n'est pas un avis juridique. Remplacez les passages entre crochets.</p>
+
+  <h2>Qui est responsable ?</h2>
+  <p>[Nom de l'établissement scolaire], [adresse], qui met Abaque à la disposition de ses élèves et de ses professeurs. Contact pour toute question sur vos données : [adresse e-mail de contact].</p>
+
+  <h2>Quelles données sont enregistrées ?</h2>
+  <ul>
+    <li><b>Pour créer le compte :</b> votre adresse e-mail (ou votre compte Google), votre prénom et votre nom.</li>
+    <li><b>Pour l'école :</b> votre école, vos classes, votre rôle (élève, professeur, administrateur), vos licences de manuels.</li>
+    <li><b>Votre travail scolaire :</b> réponses aux exercices, résultats des devoirs et des évaluations, progression de l'entraînement, cartes MemoryLab, récompenses et messages de vos professeurs.</li>
+    <li><b>Vos données personnelles de travail :</b> notes, annotations dans les manuels, agenda (professeurs), préférences d'affichage.</li>
+  </ul>
+  <p>Abaque ne demande ni date de naissance, ni adresse postale, ni numéro de téléphone, ni photo. Il n'y a ni publicité ni outil de suivi publicitaire.</p>
+
+  <h2>Pourquoi ?</h2>
+  <p>Uniquement pour faire fonctionner la plateforme : vous identifier, vous donner accès à vos classes et à vos manuels, permettre à vos professeurs de suivre votre travail et de vous donner des devoirs.</p>
+
+  <h2>Qui peut voir quoi ?</h2>
+  <ul>
+    <li><b>Vous</b> voyez toutes vos données.</li>
+    <li><b>Vos professeurs</b> voient votre nom et votre travail scolaire, pour les classes qu'ils donnent.</li>
+    <li><b>Les administrateurs</b> de l'école voient les comptes, les rôles, les classes et les résultats.</li>
+    <li><b>Vos notes et annotations personnelles</b> ne sont visibles que par vous, même pas par les administrateurs.</li>
+    <li>Les autres élèves ne voient ni votre nom ni vos résultats.</li>
+  </ul>
+  <p>Ces règles sont appliquées par la base de données elle-même (règles de sécurité), pas seulement par l'affichage.</p>
+
+  <h2>Où sont les données ?</h2>
+  <p>Les données sont hébergées par Google (service Firebase : Authentication et Cloud Firestore) pour le compte de l'école. Emplacement de la base de données : [région choisie lors de la création, par exemple europe-west1 (Belgique)]. Pour aller plus vite, votre navigateur garde une copie temporaire de certaines données ; elle est effacée quand vous cliquez sur « Se déconnecter ».</p>
+
+  <h2>Combien de temps ?</h2>
+  <p>[Durée de conservation décidée par l'école, par exemple : jusqu'à la fin de l'année scolaire qui suit votre départ de l'école.]</p>
+
+  <h2>Vos droits</h2>
+  <ul>
+    <li><b>Voir et corriger</b> vos informations : page « Profil ».</li>
+    <li><b>Supprimer votre compte</b> : page « Profil » → « Supprimer mon compte ». Votre profil, votre travail, vos notes, vos annotations, vos licences et votre compte de connexion sont effacés. L'école garde seulement la trace qu'un code d'activation a déjà été utilisé (pour qu'il ne serve qu'une fois).</li>
+    <li>Pour toute autre demande (accès, rectification, opposition…) : [adresse e-mail de contact]. Vous pouvez aussi vous adresser à l'Autorité de protection des données.</li>
+  </ul>
+  <p class="mut">Si tu es mineur, parles-en avec tes parents ou avec un adulte de confiance.</p>
+  <p><a href="./">← Retour à Abaque</a></p>
+</div></main>
+</body>
+</html>

@@ -3,7 +3,7 @@
 // ============================================================
 // Abaque — plateforme scolaire (élève, professeur, administrateur)
 // ============================================================
-const APP_URL = 'https://claude.ai/artifact/PHsQ7iEiVxaB7o2z8LHUhZ';
+const APP_URL = location.origin + location.pathname;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -39,7 +39,7 @@ function toast(msg, kind = '') {
 }
 function errMsg(e) {
   const c = e && e.code;
-  if (c === 'invalid_argument') return "Écriture refusée : votre niveau de partage ne permet pas cette action (ou donnée invalide).";
+  if (c === 'invalid_argument') return "Action refusée : votre rôle ne permet pas cette action (ou donnée invalide).";
   if (c === 'quota_exceeded') return "La base de données est pleine : " + (e.message || '') ;
   if (c === 'resource_exhausted') return "Trop de requêtes en même temps. Réessayez dans un instant.";
   if (c === 'revoked') return "Votre accès a été retiré.";
@@ -55,14 +55,19 @@ let mjReady = null;
 function mathjax() {
   if (!mjReady) {
     window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$']] }, svg: { fontCache: 'global' }, startup: { typeset: false } };
-    mjReady = loadScript('https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js').then(() => window.MathJax.startup.promise).catch(() => null);
+    mjReady = loadScript('https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js').then(() => window.MathJax.startup.promise).then(() => true).catch(() => null);
   }
   return mjReady;
 }
-async function typeset(el) {
-  if (!el || !/\$|\\\(/.test(el.textContent)) return;
-  const ok = await mathjax(); if (!ok || !window.MathJax.typesetPromise) return;
-  try { window.MathJax.typesetClear && window.MathJax.typesetClear([el]); await window.MathJax.typesetPromise([el]); } catch (e) { console.warn(e); }
+// MathJax 3 demande des mises en forme l'une après l'autre : on les met en file d'attente
+let mjQueue = Promise.resolve();
+function typeset(el) {
+  if (!el || !/\$|\\\(/.test(el.textContent)) return Promise.resolve();
+  mjQueue = mjQueue.then(async () => {
+    const ok = await mathjax(); if (!ok || !window.MathJax.typesetPromise || !el.isConnected) return;
+    try { window.MathJax.typesetClear && window.MathJax.typesetClear([el]); await window.MathJax.typesetPromise([el]); } catch (e) { console.warn(e); }
+  });
+  return mjQueue;
 }
 const stripMath = s => String(s || '').replace(/\$\$?([^$]*)\$\$?/g, (m, x) => x.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '$1/$2').replace(/\\frac(\d)(\d)/g, '$1/$2').replace(/\\times/g, '×').replace(/\\div/g, '÷').replace(/\\cdot/g, '·').replace(/\\le/g, '≤').replace(/\\ge/g, '≥').replace(/\\sqrt\{([^}]*)\}/g, '√($1)').replace(/[{}\\]/g, ''));
 

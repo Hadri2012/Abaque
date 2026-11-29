@@ -1,0 +1,344 @@
+rules_version = '2';
+// ============================================================
+// Abaque — règles de sécurité Cloud Firestore
+// Tout est refusé par défaut ; chaque collection ouvre seulement ce qu'il faut.
+// Les dates sont des nombres (millisecondes), comparées à request.time.
+// ============================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ---------- Fonctions communes ----------
+    function db() { return /databases/$(database)/documents; }
+    function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
+    function me() { return request.auth.uid; }
+    function nowMs() { return request.time.toMillis(); }
+
+    function roleDoc(u) { return /databases/$(database)/documents/roles/$(u); }
+    function roleOf(u) { return exists(roleDoc(u)) ? get(roleDoc(u)).data.role : 'eleve'; }
+    function isAdmin() { return signedIn() && roleOf(me()) == 'admin'; }
+    function isStaff() { return signedIn() && roleOf(me()) in ['prof', 'admin']; }
+
+    function profPath(u) { return /databases/$(database)/documents/profiles/$(u); }
+    function myClassIds() { return exists(profPath(me())) ? get(profPath(me())).data.classIds : []; }
+
+    function classPath(c) { return /databases/$(database)/documents/classes/$(c); }
+    function teachesClass(c) {
+      return exists(classPath(c)) && (get(classPath(c)).data.teacherUid == me() || me() in get(classPath(c)).data.get('coTeachers', []));
+    }
+    function inClass(c) { return c in myClassIds(); }
+
+    // licence valable (la date de fin est vérifiée ici, côté serveur)
+    function licPath(mid, t) { return /databases/$(database)/documents/licenses/$(me() + '_' + mid + '_' + t); }
+    function licValid(mid, t) {
+      return exists(licPath(mid, t)) && (get(licPath(mid, t)).data.until == null || get(licPath(mid, t)).data.until > nowMs());
+    }
+    function manPath(mid) { return /databases/$(database)/documents/manuals/$(mid); }
+    function manualFree(mid) { return exists(manPath(mid)) && get(manPath(mid)).data.free == true; }
+    // accès direct à un manuel (sans passer par une classe)
+    function directManual(mid) { return isAdmin() || manualFree(mid) || licValid(mid, 'eleve') || licValid(mid, 'prof'); }
+    // accès par une classe : l'élève a déclaré la classe qui lui donne le manuel (grants), et on le revérifie
+    function grantPath(mid) { return /databases/$(database)/documents/grants/$(me() + '_' + mid); }
+    function grantValid(mid) {
+      return exists(grantPath(mid))
+        && (inClass(get(grantPath(mid)).data.via) || teachesClass(get(grantPath(mid)).data.via))
+        && mid in get(classPath(get(grantPath(mid)).data.via)).data.manualIds;
+    }
+    function canReadManual(mid) { return signedIn() && (directManual(mid) || grantValid(mid)); }
+    // corrigés : administrateur, professeur qui a le manuel, élève avec licence professeur
+    function canReadAnswersOf(mid) {
+      return signedIn() && (isAdmin() || licValid(mid, 'prof') || (isStaff() && (manualFree(mid) || grantValid(mid))));
+    }
+
+    function unchanged(keys) { return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys); }
+    function onlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
+    function addedTo(field) { return request.resource.data[field].toSet().difference(resource.data[field].toSet()); }
+    function validTime(t) { return t is int || t is float; }
+
+    // ---------- Configuration : premier administrateur ----------
+    // Le document config/admins { uids: ["..."] } se crée à la main dans la console Firebase.
+    match /config/admins {
+      allow read: if signedIn() && me() in resource.data.uids;
+      allow write: if false;
+    }
+
+    // ---------- Rôles : seul un administrateur les change ----------
+    match /roles/{u} {
+      allow read: if signedIn() && (me() == u || isStaff());
+      allow create, update: if isAdmin()
+        // amorçage : une personne listée dans config/admins se donne le rôle administrateur
+        || (signedIn() && me() == u && request.resource.data.role == 'admin'
+            && exists(/databases/$(database)/documents/config/admins)
+            && me() in get(/databases/$(database)/documents/config/admins).data.uids);
+      allow delete: if isAdmin();
+    }
+
+    // ---------- Fiche publique des enseignants (nom affiché aux élèves) ----------
+    match /staff/{u} {
+      allow read: if signedIn();
+      allow create, update: if isAdmin()
+        || (signedIn() && me() == u && roleOf(u) in ['prof', 'admin'] && request.resource.data.role == roleOf(u)
+            && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'role']));
+      allow delete: if isAdmin() || (signedIn() && me() == u);
+    }
+
+    // ---------- Écoles ----------
+    match /schools/{id} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+
+    // ---------- Profils ----------
+    // Le profil ne contient ni rôle ni licence : ils sont dans roles/ et licenses/.
+    match /profiles/{u} {
+      allow read: if signedIn() && (me() == u || isAdmin() || me() in resource.data.get('teacherUids', []));
+      allow create: if signedIn() && me() == u
+        && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
+        && request.resource.data.first is string && request.resource.data.first.size() <= 80
+        && request.resource.data.last is string && request.resource.data.last.size() <= 80
+        && request.resource.data.consentAt is number
+        && request.resource.data.requestedRole in [null, 'prof']
+        && request.resource.data.classIds is list && request.resource.data.teacherUids is list
+        && (request.resource.data.classIds.size() == 0
+            || (request.resource.data.classIds.size() == 1 && joinOk(request.resource.data.classIds[0])));
+      // l'utilisateur modifie son profil ; ajouter une classe exige son code
+      allow update: if signedIn() && me() == u
+          && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
+          && request.resource.data.requestedRole in [null, 'prof']
+          && unchanged(['createdAt'])
+          && (addedTo('classIds').size() == 0
+              || (addedTo('classIds').size() == 1 && addedTo('classIds').hasOnly([joinedClass()]) && joinOk(joinedClass())))
+        // un professeur de l'élève déplace l'élève ou le retire d'une classe
+        || (isStaff() && me() in resource.data.get('teacherUids', []) && onlyChanges(['classIds', 'teacherUids', 'teachersBy']))
+        // l'administrateur : retrait d'une école, demande de rôle traitée
+        || (isAdmin() && onlyChanges(['schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'requestedRole']));
+      allow delete: if signedIn() && (me() == u || isAdmin());
+
+      function joinedClass() { return get(/databases/$(database)/documents/classcodes/$(request.resource.data.joinCode)).data.classId; }
+      function joinOk(c) {
+        return request.resource.data.joinCode is string
+          && exists(/databases/$(database)/documents/classcodes/$(request.resource.data.joinCode))
+          && get(/databases/$(database)/documents/classcodes/$(request.resource.data.joinCode)).data.classId == c;
+      }
+    }
+
+    // ---------- Codes de classe (lecture par code uniquement, pas de liste) ----------
+    match /classcodes/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update: if isStaff() && teachesClass(request.resource.data.classId);
+      allow delete: if isStaff() && (isAdmin() || teachesClass(resource.data.classId));
+    }
+
+    // ---------- Classes ----------
+    match /classes/{c} {
+      allow read: if signedIn() && (inClass(c) || isAdmin()
+        || me() == resource.data.teacherUid || me() in resource.data.get('coTeachers', []));
+      // création : un manuel à la fois au plus, que le professeur a lui-même
+      allow create: if isStaff() && request.resource.data.teacherUid == me()
+        && request.resource.data.coTeachers is list
+        && (request.resource.data.manualIds.size() == 0
+            || (request.resource.data.manualIds.size() == 1 && directManual(request.resource.data.manualIds[0])));
+      allow update: if isStaff() && (isAdmin() || me() == resource.data.teacherUid || me() in resource.data.get('coTeachers', []))
+        && (isAdmin() || unchanged(['teacherUid']))
+        && (addedTo('manualIds').size() == 0
+            || (addedTo('manualIds').size() == 1 && addedTo('manualIds').hasOnly([request.resource.data.lastManual])
+                && (isAdmin() || directManual(request.resource.data.lastManual))));
+      allow delete: if isStaff() && (isAdmin() || me() == resource.data.teacherUid);
+    }
+
+    // ---------- Accès à un manuel par une classe ----------
+    match /grants/{id} {
+      allow read: if signedIn() && resource.data.uid == me();
+      allow create, update: if signedIn() && id == me() + '_' + request.resource.data.manualId
+        && request.resource.data.uid == me()
+        && (inClass(request.resource.data.via) || teachesClass(request.resource.data.via))
+        && request.resource.data.manualId in get(classPath(request.resource.data.via)).data.manualIds;
+      allow delete: if signedIn() && (resource.data.uid == me() || isAdmin());
+    }
+
+    // ---------- Manuels ----------
+    match /manuals/{mid} {
+      allow read: if signedIn();
+      allow write: if isAdmin();
+    }
+    // pages des manuels en texte (identifiant « manuel.chapitre »)
+    match /chap/{id} {
+      allow read: if canReadManual(resource.data.manualId);
+      allow write: if isAdmin();
+    }
+
+    // ---------- Exercices : énoncés seulement ----------
+    match /exercises/{id} {
+      allow read: if signedIn();
+      // les réponses ne sont jamais dans l'énoncé (sauf le verso des cartes MemoryLab)
+      allow create, update: if isStaff() && !('correct' in request.resource.data) && !('expl' in request.resource.data)
+        && (!('answer' in request.resource.data) || request.resource.data.type == 'carte');
+      allow delete: if isStaff();
+    }
+    // ---------- Réponses : séparées des énoncés ----------
+    // Un élève lit une réponse seulement après avoir enregistré sa propre tentative,
+    // si le professeur l'a partagée avec sa classe, ou avec une licence professeur.
+    match /answers/{id} {
+      allow read: if signedIn() && (
+        canReadAnswersOf(resource.data.manualId) || resource.data.get('owner', '') == me()
+        || exists(/databases/$(database)/documents/attempts/$(me() + '_' + id))
+        || resource.data.get('shared', []).hasAny(myClassIds()));
+      allow write: if isStaff();
+    }
+    // ---------- Tentatives : une par élève et par exercice, jamais modifiée ----------
+    match /attempts/{id} {
+      allow read: if signedIn() && (resource.data.uid == me() || isAdmin());
+      allow create: if signedIn() && request.resource.data.uid == me() && id == me() + '_' + request.resource.data.exId
+        && request.resource.data.keys().hasOnly(['uid', 'exId', 'a', 'at'])
+        && exists(/databases/$(database)/documents/exercises/$(request.resource.data.exId));
+      allow update: if false;
+      allow delete: if signedIn() && (resource.data.uid == me() || isAdmin());
+    }
+
+    // ---------- Travail de l'élève : entraînement, résultats, messages perso, récompenses ----------
+    match /work/{u} {
+      allow read: if signedIn() && (me() == u || isAdmin() || me() in resource.data.get('teacherUids', []));
+      allow create: if signedIn() && ((me() == u && !('dm' in request.resource.data) && !('rewards' in request.resource.data) && studentResultsOk())
+        || (isStaff() && me() in request.resource.data.teacherUids));
+      // l'élève ajoute un résultat mais ne modifie jamais un résultat déjà envoyé
+      allow update: if signedIn() && (
+        (me() == u && onlyChanges(['practice', 'results', 'teacherUids'])
+          && (!('results' in resource.data) || request.resource.data.results.diff(resource.data.results).changedKeys().size() == 0)
+          && (!('results' in resource.data) || request.resource.data.results.diff(resource.data.results).removedKeys().size() == 0))
+        // le professeur : ajuster un résultat, écrire, récompenser
+        || (isStaff() && (isAdmin() || me() in resource.data.get('teacherUids', [])) && onlyChanges(['results', 'dm', 'rewards', 'teacherUids'])));
+      allow delete: if signedIn() && (me() == u || isAdmin());
+      function studentResultsOk() { return !('results' in request.resource.data) || request.resource.data.results is map; }
+    }
+
+    // ---------- Devoirs et évaluations ----------
+    match /tasks/{t} {
+      allow read: if signedIn() && (inClass(resource.data.classId) || isAdmin() || teachesClass(resource.data.classId));
+      allow create, update: if isStaff() && (isAdmin() || teachesClass(request.resource.data.classId));
+      allow delete: if isStaff() && (isAdmin() || teachesClass(resource.data.classId));
+    }
+
+    // ---------- Messages de classe ----------
+    match /msgs/{id} {
+      allow read: if signedIn() && (inClass(resource.data.classId) || isAdmin() || teachesClass(resource.data.classId));
+      allow create: if isStaff() && request.resource.data.from == me() && (isAdmin() || teachesClass(request.resource.data.classId));
+      allow update: if false;
+      allow delete: if isStaff() && (resource.data.from == me() || isAdmin() || teachesClass(resource.data.classId));
+    }
+
+    // ---------- Annotations partagées par un professeur avec une classe ----------
+    match /ann/{id} {
+      allow read: if signedIn() && (inClass(resource.data.classId) || isAdmin() || teachesClass(resource.data.classId));
+      allow write: if isStaff() && (isAdmin() || teachesClass(request.resource.data.classId));
+      allow delete: if isStaff() && (isAdmin() || teachesClass(resource.data.classId));
+    }
+
+    // ---------- Ressources ----------
+    function canReadResource(r) {
+      return isStaff() || (r.get('hidden', false) != true && (
+        r.get('classIds', []).hasAny(myClassIds())
+        || (r.get('cat', '') == 'corrige' && r.get('manualId', null) != null && licValid(r.manualId, 'prof'))
+        || r.get('private', true) == false));
+    }
+    match /resources/{id} {
+      allow read: if signedIn() && canReadResource(resource.data);
+      allow create: if isStaff() && request.resource.data.owner == me();
+      allow update: if isStaff();
+      allow delete: if isStaff() && (resource.data.owner == me() || isAdmin());
+    }
+
+    // ---------- Fichiers (PDF, images, vidéos) découpés en morceaux dans Firestore ----------
+    // files/{id} : description ; files/{id}/c/{n} : morceaux (≤ 900 Ko chacun)
+    function fileReadable(f) {
+      return f.kind == 'manual' ? canReadManual(f.manualId)
+        : f.kind == 'answers' ? (canReadAnswersOf(f.manualId) || (signedIn() && f.get('shared', []).hasAny(myClassIds())))
+        : f.kind == 'res' ? (signedIn() && exists(/databases/$(database)/documents/resources/$(f.resId))
+            && canReadResource(get(/databases/$(database)/documents/resources/$(f.resId)).data))
+        : false;
+    }
+    match /files/{fid} {
+      allow read: if signedIn() && fileReadable(resource.data);
+      allow create: if isStaff() && request.resource.data.owner == me()
+        && request.resource.data.size is int && request.resource.data.size <= 20 * 1024 * 1024
+        && request.resource.data.type.matches('application/pdf|image/(png|jpeg|gif|webp)|video/(mp4|webm|ogg|quicktime)')
+        && request.resource.data.kind in ['manual', 'answers', 'res']
+        && (request.resource.data.kind == 'res' || isAdmin());
+      // le partage des corrigés avec une classe ne touche que « shared »
+      allow update: if isAdmin() || (isStaff() && (resource.data.owner == me() || onlyChanges(['shared'])));
+      allow delete: if isAdmin() || (isStaff() && resource.data.owner == me());
+
+      match /c/{n} {
+        allow read: if signedIn() && fileReadable(get(/databases/$(database)/documents/files/$(fid)).data);
+        allow create: if isStaff() && get(/databases/$(database)/documents/files/$(fid)).data.owner == me()
+          && request.resource.data.keys().hasOnly(['d']) && request.resource.data.d is bytes
+          && request.resource.data.d.size() <= 950000;
+        allow update: if false;
+        allow delete: if isAdmin() || (isStaff() && get(/databases/$(database)/documents/files/$(fid)).data.owner == me());
+      }
+    }
+
+    // ---------- Licences : codes d'activation ----------
+    // codes/{hachage} : lisible seulement par qui connaît le code (lecture directe, pas de liste)
+    match /codes/{h} {
+      allow get: if signedIn();
+      allow list: if isAdmin();
+      allow write: if isAdmin();
+    }
+    // codes en clair : administrateurs seulement
+    match /codesecret/{h} {
+      allow read, write: if isAdmin();
+    }
+    // utilisation d'un code : créée une seule fois (usage unique), jamais modifiée par l'élève
+    match /claims/{h} {
+      allow read: if signedIn() && (resource.data.uid == me() || isAdmin());
+      allow create: if signedIn() && request.resource.data.uid == me()
+        && request.resource.data.keys().hasOnly(['uid', 'at', 'manualId', 'type', 'until'])
+        && exists(/databases/$(database)/documents/codes/$(h))
+        && claimMatchesCode(get(/databases/$(database)/documents/codes/$(h)).data, request.resource.data);
+      allow update: if false;
+      allow delete: if isAdmin();
+
+      function claimMatchesCode(c, x) {
+        return x.manualId == c.manualId && x.type == c.type
+          && (c.get('expires', null) == null || c.expires > nowMs())
+          // une licence élève ne s'active que sur un compte élève
+          && (c.type == 'prof' || roleOf(me()) == 'eleve' || roleOf(me()) == 'admin')
+          && (c.get('until', null) != null ? x.until == c.until
+             : c.get('dur', null) != null ? (x.until is number && x.until > nowMs() && x.until <= nowMs() + maxDur(c.dur))
+             : x.until == null);
+      }
+      // borne haute de la durée (mois = 31 jours, an = 366 jours) + 1 jour de marge
+      function maxDur(d) {
+        return (d.u == 'j' ? d.n : d.u == 's' ? 7 * d.n : d.u == 'm' ? 31 * d.n : 366 * d.n) * 86400000 + 86400000;
+      }
+    }
+    // licences/{uid_manuel_type} : créée par l'élève dans le même lot que sa « claim »
+    match /licenses/{id} {
+      allow read: if signedIn() && (resource.data.uid == me() || isAdmin());
+      allow create, update: if signedIn() && request.resource.data.uid == me()
+        && id == me() + '_' + request.resource.data.manualId + '_' + request.resource.data.type
+        && request.resource.data.keys().hasOnly(['uid', 'manualId', 'type', 'until', 'h', 'at'])
+        && existsAfter(/databases/$(database)/documents/claims/$(request.resource.data.h))
+        && getAfter(/databases/$(database)/documents/claims/$(request.resource.data.h)).data.uid == me()
+        && getAfter(/databases/$(database)/documents/claims/$(request.resource.data.h)).data.manualId == request.resource.data.manualId
+        && getAfter(/databases/$(database)/documents/claims/$(request.resource.data.h)).data.type == request.resource.data.type
+        // la nouvelle date de fin vient de la claim, ou garde l'ancienne si elle est plus favorable
+        && (request.resource.data.until == getAfter(/databases/$(database)/documents/claims/$(request.resource.data.h)).data.until
+            || (resource != null && request.resource.data.until == resource.data.until));
+      allow delete: if isAdmin() || (signedIn() && resource.data.uid == me());
+    }
+
+    // ---------- Codes de liaison entre comptes ----------
+    match /linkcodes/{h} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update: if signedIn() && request.resource.data.uid == me();
+      allow delete: if signedIn() && (resource.data.uid == me() || isAdmin());
+    }
+
+    // ---------- Données privées : notes, agenda, MemoryLab, préférences, annotations ----------
+    match /data/users/{u}/{k} {
+      allow read, write: if signedIn() && me() == u;
+    }
+  }
+}

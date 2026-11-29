@@ -5,6 +5,7 @@
 async function getChap(mid, cid) {
   const m = S.manuals[mid] || {}, k = mid + '.' + cid, v = m.updatedAt || 0;
   const c = S.chapCache[k]; if (c && c.v === v) return c.d;
+  await ensureGrant(mid);
   try { const s = await S.db.doc('chap/' + k).get(); const d = s.exists ? s.data() : { pages: [] }; S.chapCache[k] = { v, d }; return d; }
   catch (e) { toast(errMsg(e), 'err'); return { pages: [] }; }
 }
@@ -17,7 +18,8 @@ async function loadPdf(assetId) {
     await loadScript(PDFJS + 'pdf.min.js');
     await loadScript(PDFJS + 'pdf.worker.min.js'); // exécution sans worker séparé (bac à sable)
     const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
-    const data = await (await fetch('/_blob/' + encodeURIComponent(assetId))).arrayBuffer();
+    if (!S.assets) throw new Error('Fichiers indisponibles');
+    const data = await (await S.assets.blob(assetId)).arrayBuffer();
     return lib.getDocument({ data, disableWorker: true, isEvalSupported: false }).promise;
   })().catch(e => { delete pdfDocs[assetId]; throw e; });
   return pdfDocs[assetId];
@@ -38,6 +40,17 @@ function chapterOrder(mid) {
     list = list.filter(c => !hid.includes(mid + '|' + c.id));
   }
   return list;
+}
+// partage des réponses d'un chapitre avec une classe : réponses des exercices + PDF corrigé
+async function shareChapterAnswers(cid, mid, chId, on) {
+  const ids = Object.entries(S.exbase).filter(([, e]) => e.manualId === mid && e.chId === chId && e.type !== 'carte').map(([id]) => id);
+  for (const id of ids) await W('answers/' + id, { shared: on ? S.db.arrayUnion(cid) : S.db.arrayRemove(cid) }, 'update');
+  const m = S.manuals[mid] || {};
+  if (m.answerAssetId && S.assets) {
+    const c = S.classes[cid] || {}, sa = { ...(c.showAnswers || {}), [chapKey(mid, chId)]: on };
+    const any = Object.entries(sa).some(([k, v]) => v && k.startsWith(mid + '|'));
+    await S.assets.setShared(m.answerAssetId, cid, any);
+  }
 }
 function answersShared(mid, cid) { return (me().classIds || []).some(c => ((S.classes[c] || {}).showAnswers || {})[chapKey(mid, cid)]); }
 const annKey = mid => 'ann.' + mid;
@@ -105,6 +118,7 @@ view('lecture', main => {
     const ch = (m.chapters || [])[R.ci]; const k = chapKey(R.mid, ch.id);
     const cur = (S.classes[cid].showAnswers || {})[k];
     if (await W('classes/' + cid, { showAnswers: { [k]: !cur } }, 'update')) {
+      await shareChapterAnswers(cid, R.mid, ch.id, !cur);
       toast(cur ? 'Réponses masquées pour la classe' : 'Réponses visibles pour la classe');
       if (!cur) W('msgs/' + nid(), { classId: cid, from: S.uid, at: now(), kind: 'corrige', text: `Les réponses du chapitre « ${ch.title} » (${m.title}) sont maintenant visibles dans le manuel.`, mid: R.mid });
     }
@@ -182,8 +196,10 @@ async function drawPane(el, mid, ci, pi, primary) {
     const P = chap.pages[pi]; const showA = (primary && R.answers) || (mode() === 'eleve' && answersShared(mid, ch.id));
     pg.innerHTML = `<h2 class="pt">${esc(P.title)}</h2>` + (P.blocks || []).map(b => b.t === 'p' ? md(b.s) : exHTML(mid + '-' + ch.id + '-' + b.n, 'rd:' + mid + '-' + ch.id + '-' + b.n, { check: true, showAnswer: showA })).join('');
     R['txt:' + pk] = [P.title, ...(P.blocks || []).map(b => b.t === 'p' ? b.s.replace(/[*#!_]/g, '') : ((S.exercises[mid + '-' + ch.id + '-' + b.n] || {}).q || ''))].join('\n');
-    $$('[data-check]', pg).forEach(b => b.onclick = () => {
-      const id = b.dataset.check, ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
+    $$('[data-check]', pg).forEach(b => b.onclick = async () => {
+      const id = b.dataset.check; if (S.draft[b.dataset.key] === undefined || S.draft[b.dataset.key] === '') return toast('Réponds avant de vérifier.');
+      await revealAnswers([id], { [id]: S.draft[b.dataset.key] });
+      const ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
       const box = b.closest('.ex'); box.classList.toggle('ok', ok); box.classList.toggle('ko', !ok);
       let fb = box.querySelector('.fb.live'); if (!fb) { fb = document.createElement('div'); fb.className = 'fb live'; box.appendChild(fb); }
       fb.textContent = ok ? 'Juste !' : 'Pas encore : réessaie.';

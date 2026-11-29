@@ -3,6 +3,14 @@
 // Espace administrateur
 // ============================================================
 const ROLE_L = { admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', attente: 'En attente' };
+// rôle : document roles/ (seul l'administrateur l'écrit) + fiche publique des enseignants
+async function setRole(u, role) {
+  if (!(await W('roles/' + u, { role, approved: true, by: S.uid, at: now() }))) return false;
+  const p = S.profiles[u] || {};
+  if (role === 'prof' || role === 'admin') await W('staff/' + u, { first: p.first || '', last: p.last || '', color: p.color || colorFor(u), role });
+  else if (S.staff[u]) await W('staff/' + u, null, 'delete');
+  return true;
+}
 function pendingList() {
   return Object.keys(S.profiles).filter(u => u !== S.uid).filter(u => { const r = baseRole(u), p = S.profiles[u]; return r === 'attente' || (p.requestedRole === 'prof' && r === 'eleve'); });
 }
@@ -13,7 +21,7 @@ view('admin:accueil', main => {
   <div class="grid">${[['Écoles', Object.keys(S.schools).length, 'ecoles'], ['Élèves', by('eleve'), 'utilisateurs'], ['Professeurs', by('prof'), 'utilisateurs'], ['Administrateurs', by('admin') + (S.isOwner ? 0 : 0), 'utilisateurs'], ['Classes', Object.keys(S.classes).length, 'aclasses'], ['Manuels', Object.keys(S.manuals).length, 'manuels'], ['Exercices', Object.keys(S.exercises).length, 'manuels'], ["Codes d'activation", Object.keys(S.codesecret).length, 'codes']].map(([l, n, h]) => `<a class="card" href="#${h}" style="text-decoration:none;color:inherit"><div class="mut sm">${l}</div><div style="font-size:34px;font-weight:600;line-height:1.1">${n}</div></a>`).join('')}</div>
   <div class="sheet margin stack" style="margin-top:18px"><h2>Mise en route</h2><ol>
    <li>Importez vos manuels dans <a href="#manuels">Manuels (import)</a> (texte structuré et, si vous voulez, le PDF du livre).</li>
-   <li>Partagez cette page depuis claude.ai en <b>invitant</b> chaque personne : <b>Contributeur</b> pour les élèves, <b>Éditeur</b> pour les professeurs. Un <b>lien public</b> ne suffit pas : il donne un accès en lecture seule, sans possibilité de créer un compte.</li>
+   <li>Donnez l'adresse du site aux élèves et aux professeurs : chacun crée son compte (adresse e-mail ou Google). Tout nouveau compte est <b>élève</b>.</li>
    <li>Validez les demandes de rôle professeur dans <a href="#roles">Rôles et demandes</a>.</li>
    <li>Les professeurs créent leurs classes et donnent le code aux élèves. Les manuels non gratuits se débloquent par la classe ou par un <a href="#codes">code d'activation</a>.</li></ol></div>`;
 });
@@ -44,13 +52,13 @@ view('admin:utilisateurs', main => {
     <td class="sm">${(p.classIds || []).map(c => S.classes[c] ? `<span class="pill">${esc(S.classes[c].name)}</span>` : '').join(' ') || '—'}</td>
     <td class="sm">${esc(fmtD(p.createdAt))}</td>
     <td>${own ? `<button class="btn s" data-lic="${esc(u)}">Licences (${licList(u).length})</button>` : `<div class="row"><button class="btn s" data-lic="${esc(u)}">Licences (${licList(u).length})</button><button class="btn s" data-rms="${esc(u)}">Retirer de l'école</button><button class="btn s r" data-del="${esc(u)}">Supprimer</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>
-  <p class="sm mut">Changer le rôle ici ne change pas le niveau de partage claude.ai : un professeur doit aussi recevoir le niveau Éditeur pour enregistrer des classes et des devoirs.</p>`;
+  <p class="sm mut">Le rôle est vérifié par les règles de sécurité de la base : un élève ne peut pas se donner lui-même un autre rôle.</p>`;
   $$('[data-ut]').forEach(b => b.onclick = () => { f.tab = b.dataset.ut; render(); });
   $('#u-q').oninput = e => { f.q = e.target.value; clearTimeout(S._uq); S._uq = setTimeout(() => { render(); setTimeout(() => { const x = $('#u-q'); x && (x.focus(), x.setSelectionRange(x.value.length, x.value.length)); }, 30); }, 400); };
-  $$('[data-role]').forEach(s => s.onchange = async () => { const u = s.dataset.role; if (s.value === 'attente') return; if (await W('roles/' + u, { role: s.value, approved: true, by: S.uid, at: now() })) { if (S.profiles[u].requestedRole) W('profiles/' + u, { requestedRole: null }, 'update'); toast('Rôle modifié'); } });
+  $$('[data-role]').forEach(s => s.onchange = async () => { const u = s.dataset.role; if (s.value === 'attente') return; if (await setRole(u, s.value)) { if (S.profiles[u].requestedRole) W('profiles/' + u, { requestedRole: null }, 'update'); toast('Rôle modifié'); } });
   $$('[data-lic]').forEach(b => b.onclick = () => userLicenses(b.dataset.lic));
   $$('[data-rms]').forEach(b => b.onclick = async () => { const u = b.dataset.rms, p = S.profiles[u], sch2 = curSchool(); if (!(await ask("Retirer de l'école", `${nameOf(u)} n'aura plus accès à ${(S.schools[sch2] || {}).name || "l'école"} ni à ses classes.`, 'Retirer', true))) return; const ids = (p.schoolIds || []).filter(x => x !== sch2); W('profiles/' + u, { schoolIds: ids, curSchool: ids[0] || null, classIds: (p.classIds || []).filter(c => (S.classes[c] || {}).schoolId !== sch2) }, 'update'); });
-  $$('[data-del]').forEach(b => b.onclick = async () => { const u = b.dataset.del; if (!(await ask('Supprimer le compte', `Le profil, le rôle et tous les résultats de ${nameOf(u)} seront supprimés définitivement. Ses notes et annotations privées restent dans son espace personnel.`, 'Supprimer définitivement', true))) return; await W('work/' + u, null, 'delete'); await W('roles/' + u, null, 'delete'); await W('links/' + u, null, 'delete'); await W('profiles/' + u, null, 'delete'); toast('Compte supprimé'); });
+  $$('[data-del]').forEach(b => b.onclick = async () => { const u = b.dataset.del; if (!(await ask('Supprimer le compte', `Le profil, le rôle et tous les résultats de ${nameOf(u)} seront supprimés définitivement. Ses notes et annotations privées restent dans son espace personnel (il peut les effacer en supprimant lui-même son compte).`, 'Supprimer définitivement', true))) return; await W('work/' + u, null, 'delete'); for (const k of Object.keys(S.lic[u] || {})) await revokeLicense(u, k); if (S.staff[u]) await W('staff/' + u, null, 'delete'); await W('roles/' + u, null, 'delete'); await W('profiles/' + u, null, 'delete'); toast("Compte supprimé. Le compte de connexion se supprime dans la console Firebase (Authentication)."); });
   $('#u-csv').onclick = () => download('utilisateurs.csv', toCSV([['Nom', 'Prénom', 'Rôle', 'Écoles', 'Classes'], ...list.map(u => { const p = S.profiles[u]; return [p.last, p.first, ROLE_L[baseRole(u)] || '', (p.schoolIds || []).map(s => (S.schools[s] || {}).name).filter(Boolean).join(', '), (p.classIds || []).map(c => (S.classes[c] || {}).name).filter(Boolean).join(', ')]; })]));
 });
 function userLicenses(uid) {
@@ -65,9 +73,9 @@ view('admin:roles', main => {
   <div class="sheet margin stack"><h2>Demandes à valider</h2>${pend.map(u => { const p = S.profiles[u], r = baseRole(u); return `<div class="row">${avatar(u)}<div class="sp"><b>${esc(nameOf(u))}</b><div class="sm mut">${r === 'attente' ? 'Nouvelle inscription' : 'Demande le rôle professeur'} · ${esc(fmtD(p.requestedAt || p.createdAt))}</div></div>
     ${r === 'attente' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="eleve">Accepter comme élève</button>` : ''}${p.requestedRole === 'prof' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="prof">Accepter comme professeur</button>` : ''}<button class="btn s r" data-no="${esc(u)}">Refuser</button></div>`; }).join('') || '<p class="mut">Aucune demande en attente.</p>'}</div>
   <div class="sheet stack" style="margin-top:16px"><h2>Équipe pédagogique</h2><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Classes</th><th></th></tr></thead><tbody>${staff.map(u => `<tr><td>${esc(nameOf(u))}</td><td>${esc(ROLE_L[baseRole(u)])}</td><td class="sm">${Object.values(S.classes).filter(c => c.teacherUid === u).map(c => esc(c.name)).join(', ') || '—'}</td><td>${u === S.uid && S.isOwner ? '' : `<select data-role="${esc(u)}" style="width:auto">${['eleve', 'prof', 'admin'].map(x => `<option value="${x}" ${baseRole(u) === x ? 'selected' : ''}>${ROLE_L[x]}</option>`).join('')}</select>`}</td></tr>`).join('')}</tbody></table></div>`;
-  $$('[data-ok]').forEach(b => b.onclick = async () => { const u = b.dataset.ok; if (await W('roles/' + u, { role: b.dataset.r, approved: true, by: S.uid, at: now() })) { W('profiles/' + u, { requestedRole: null }, 'update'); toast(nameOf(u) + ' : ' + ROLE_L[b.dataset.r]); } });
+  $$('[data-ok]').forEach(b => b.onclick = async () => { const u = b.dataset.ok; if (await setRole(u, b.dataset.r)) { W('profiles/' + u, { requestedRole: null }, 'update'); toast(nameOf(u) + ' : ' + ROLE_L[b.dataset.r]); } });
   $$('[data-no]').forEach(b => b.onclick = async () => { const u = b.dataset.no, r = baseRole(u); if (r === 'attente') { if (await ask('Refuser', `Refuser l'inscription de ${nameOf(u)} ? Son profil sera supprimé.`, 'Refuser', true)) { await W('roles/' + u, null, 'delete'); W('profiles/' + u, null, 'delete'); } } else W('profiles/' + u, { requestedRole: null }, 'update'); });
-  $$('[data-role]').forEach(s => s.onchange = () => W('roles/' + s.dataset.role, { role: s.value, approved: true, by: S.uid, at: now() }));
+  $$('[data-role]').forEach(s => s.onchange = () => setRole(s.dataset.role, s.value));
 });
 
 // ---------- Import des manuels ----------
@@ -80,13 +88,13 @@ view('admin:manuels', main => {
    <div class="g2"><div><label for="pi-t">Titre</label><input id="pi-t" placeholder="Repris du nom du fichier si vide"></div><div><label for="pi-l">Niveau</label><input id="pi-l" placeholder="Ex. 3e secondaire"></div></div>
    <div class="row"><div><label for="pi-c">Couleur</label><input type="color" id="pi-c" value="#1f5fbf"></div><label class="choice" style="margin-top:28px"><input type="checkbox" id="pi-f"> Gratuit (sans code)</label></div>
    <div><label for="pi-ch">Chapitres (facultatif, un par ligne : « Titre : 1-4 »)</label><textarea id="pi-ch" style="min-height:70px" placeholder="Laisser vide : tout le PDF forme un seul chapitre"></textarea></div>
-   <div class="row"><button class="btn p" id="pi-go">Importer le PDF</button><span id="pi-st" class="sm mut"></span></div>` : '<div class="note">L\'envoi de PDF demande le niveau Éditeur sur cette page.</div>'}
+   <div class="row"><button class="btn p" id="pi-go">Importer le PDF</button><span id="pi-st" class="sm mut"></span></div>` : '<p class="mut">Chargement…</p>'}
   </div>
   <div class="g2">
    <div class="sheet stack"><h2>${d.impId ? 'Remplacer le contenu de « ' + esc((S.manuals[d.impId] || {}).title) + ' »' : 'Importer un manuel'}</h2>
     <div class="row"><input type="file" id="im-f" accept=".txt,.md,text/plain,text/markdown" style="flex:1"><button class="btn" id="im-ex">Charger l'exemple</button><button class="btn" id="im-help">Format</button></div>
     <textarea id="im-t" style="min-height:320px;font-family:ui-monospace,Menlo,monospace;font-size:14px" placeholder="# Titre du manuel&#10;## Chapitre&#10;### Page&#10;Texte…&#10;? [1] Question = réponse">${esc(d.impText || '')}</textarea>
-    ${S.assets ? `<div><label for="im-pdf">PDF du livre (facultatif, 20 Mo maximum)</label><input type="file" id="im-pdf" accept="application/pdf"><p class="sm mut" style="margin:4px 0 0">Avec un PDF, indiquez sous chaque chapitre la ligne « pages: 3-10 » : les pages du livre s'affichent alors dans le manuel, avec annotations et rapporteur.</p></div>` : '<p class="note">L\'envoi de PDF demande le niveau Éditeur sur cette page.</p>'}
+    ${S.assets ? `<div><label for="im-pdf">PDF du livre (facultatif, 20 Mo maximum)</label><input type="file" id="im-pdf" accept="application/pdf"><p class="sm mut" style="margin:4px 0 0">Avec un PDF, indiquez sous chaque chapitre la ligne « pages: 3-10 » : les pages du livre s'affichent alors dans le manuel, avec annotations et rapporteur.</p></div>` : ''}
     <div class="row"><button class="btn" id="im-prev">Prévisualiser</button><button class="btn p" id="im-go">Importer</button>${d.impId ? '<button class="btn" id="im-cancel">Annuler le remplacement</button>' : ''}</div>
     <div id="im-out"></div></div>
    <div class="sheet stack"><h2>Manuels importés</h2>${Object.entries(S.manuals).map(([id, m]) => `<div class="card"><div class="row"><div style="width:90px">${coverHTML(id, m)}</div><div class="sp"><b>${esc(m.title)}</b><div class="sm mut">${(m.chapters || []).length} chapitre(s) · ${Object.values(S.exercises).filter(e => e.manualId === id).length} exercice(s)${m.assetId ? ' · PDF' : ''}${m.answerAssetId ? ' + corrigé' : ''} · ${m.free ? 'gratuit' : 'sur code ou par la classe'}</div></div></div>
@@ -128,11 +136,11 @@ async function importManual(existing) {
   go.disabled = true; const st = t => { out.innerHTML = `<p class="hand">${esc(t)}</p>`; };
   try {
     let assetId = old ? old.assetId || null : null;
-    if (pdfFile) { st('Envoi du PDF…'); const a = await S.assets.upload(pdfFile); assetId = a.id; }
     const mid = existing || nid();
+    if (pdfFile) { st('Envoi du PDF…'); const a = await S.assets.upload(pdfFile, { kind: 'manual', manualId: mid, onProgress: x => st('Envoi du PDF… ' + Math.round(100 * x) + ' %') }); if (old && old.assetId) S.assets.delete(old.assetId).catch(() => {}); assetId = a.id; }
     if (existing) { // on retire les exercices et ressources importés précédemment
       st('Nettoyage de l\'ancienne version…');
-      for (const [id, e] of Object.entries(S.exercises)) if (e.manualId === mid && e.imported) await W('exercises/' + id, null, 'delete');
+      for (const [id, e] of Object.entries(S.exbase)) if (e.manualId === mid && e.imported) await deleteExercise(id);
       for (const [id, r] of Object.entries(S.resources)) if (r.manualId === mid && r.imported) await W('resources/' + id, null, 'delete');
     }
     const oldCh = old ? old.chapters || [] : [];
@@ -143,8 +151,8 @@ async function importManual(existing) {
       st(`Chapitre ${i + 1}/${M.chapters.length} : ${c.title} (${Math.round(100 * n / total)} %)`);
       const chap = { pages: c.pages.map(p => ({ title: p.title, blocks: p.blocks })) };
       if (JSON.stringify(chap).length > 240000) throw new Error(`Le chapitre « ${c.title} » est trop long : découpez-le en plusieurs chapitres.`);
-      await W('chap/' + mid + '.' + cid, chap); n++;
-      for (let k = 0; k < c.ex.length; k++) { const e = c.ex[k]; await W('exercises/' + mid + '-' + cid + '-' + k, { manualId: mid, chId: cid, type: e.type, level: Math.max(1, Math.min(3, e.level || 2)), q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: k, imported: true }); n++; }
+      await W('chap/' + mid + '.' + cid, { ...chap, manualId: mid }); n++;
+      for (let k = 0; k < c.ex.length; k++) { const e = c.ex[k]; await saveExercise(mid + '-' + cid + '-' + k, { manualId: mid, chId: cid, type: e.type, level: Math.max(1, Math.min(3, e.level || 2)), q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: k, imported: true }); n++; }
       for (let k = 0; k < c.cards.length; k++) { const e = c.cards[k]; await W('exercises/' + mid + '-' + cid + '-k' + k, { manualId: mid, chId: cid, type: 'carte', level: 1, q: e.front, answer: e.back, order: 1000 + k, imported: true }); n++; }
       for (let k = 0; k < c.res.length; k++) { const r = c.res[k]; await W('resources/' + mid + '-' + cid + '-r' + k, { title: r.title, cat: r.cat, manualId: mid, chId: cid, text: r.text || '', url: safeUrl(r.url) || '', classIds: [], private: ['prep', 'corrige'].includes(r.cat), owner: S.uid, schoolId: null, hidden: false, imported: true, updatedAt: now() }); n++; }
     }
@@ -173,9 +181,10 @@ async function importPdfManual() {
     if (errs.length) { btn.disabled = false; st(''); return toast('Lignes de chapitres illisibles : ' + errs.join(' ; '), 'err'); }
     const title = $('#pi-t').value.trim() || f.name.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ');
     if (!chapters.length) chapters.push({ id: 'c1-' + nid().slice(0, 4), title, pdf: [1, n], nPages: n });
-    st('Envoi du PDF élève…'); const a1 = await S.assets.upload(f);
-    let a2 = null; if (fa) { st('Envoi du corrigé…'); a2 = await S.assets.upload(fa); }
-    if (await W('manuals/' + nid(), { title, level: $('#pi-l').value.trim(), color: $('#pi-c').value, free: $('#pi-f').checked, assetId: a1.id, answerAssetId: a2 ? a2.id : null, kind: 'pdf', chapters, createdAt: now(), updatedAt: now(), by: S.uid })) { toast('PDF importé : ' + title); render(); }
+    const mid = nid();
+    st('Envoi du PDF élève…'); const a1 = await S.assets.upload(f, { kind: 'manual', manualId: mid, onProgress: x => st('Envoi du PDF élève… ' + Math.round(100 * x) + ' %') });
+    let a2 = null; if (fa) { st('Envoi du corrigé…'); a2 = await S.assets.upload(fa, { kind: 'answers', manualId: mid, onProgress: x => st('Envoi du corrigé… ' + Math.round(100 * x) + ' %') }); }
+    if (await W('manuals/' + mid, { title, level: $('#pi-l').value.trim(), color: $('#pi-c').value, free: $('#pi-f').checked, assetId: a1.id, answerAssetId: a2 ? a2.id : null, kind: 'pdf', chapters, createdAt: now(), updatedAt: now(), by: S.uid })) { toast('PDF importé : ' + title); render(); }
   } catch (e) { console.warn(e); toast('Import impossible : ' + (e.message || e.code || e), 'err'); }
   btn.disabled = false; st('');
 }
@@ -188,8 +197,8 @@ function manualMeta(id) {
    <button class="btn p">Enregistrer</button></form>`);
   b.querySelector('form').onsubmit = async e => { e.preventDefault();
     const fa = $('#mm-a', b) && $('#mm-a', b).files[0], patch = {};
-    if (fa) { try { patch.answerAssetId = (await S.assets.upload(fa)).id; } catch (er) { return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
-    else if ($('#mm-ax', b) && $('#mm-ax', b).checked) patch.answerAssetId = null;
+    if (fa) { try { toast('Envoi du corrigé…'); patch.answerAssetId = (await S.assets.upload(fa, { kind: 'answers', manualId: id })).id; if (m.answerAssetId) S.assets.delete(m.answerAssetId).catch(() => {}); } catch (er) { return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
+    else if ($('#mm-ax', b) && $('#mm-ax', b).checked) { patch.answerAssetId = null; S.assets.delete(m.answerAssetId).catch(() => {}); }
     W('manuals/' + id, { ...patch, title: $('#mm-t', b).value.trim(), level: $('#mm-l', b).value.trim(), color: $('#mm-c', b).value, free: $('#mm-f', b).checked, schoolId: $('#mm-s', b).value || null, updatedAt: now() }, 'update'); closeModal(); };
 }
 function addExercisesText(mid) {
@@ -201,7 +210,7 @@ function addExercisesText(mid) {
     const { M, errs } = parseManual('## x\n' + $('#ax-t', b).value); const c = M.chapters[0]; const cid = $('#ax-c', b).value;
     if (errs.length) toast(errs[0], 'err'); if (!c || (!c.ex.length && !c.cards.length)) return toast('Aucun exercice reconnu.', 'err');
     let k = 0; const base = now();
-    for (const e of c.ex) await W('exercises/' + nid(), { manualId: mid, chId: cid, type: e.type, level: e.level || 2, q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: base + k++, owner: S.uid });
+    for (const e of c.ex) await saveExercise(nid(), { manualId: mid, chId: cid, type: e.type, level: e.level || 2, q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: base + k++, owner: S.uid });
     for (const e of c.cards) await W('exercises/' + nid(), { manualId: mid, chId: cid, type: 'carte', level: 1, q: e.front, answer: e.back, order: base + k++, owner: S.uid });
     closeModal(); toast(k + ' élément(s) ajouté(s)');
   };
@@ -210,7 +219,8 @@ async function deleteManual(id) {
   const m = S.manuals[id];
   if (!(await ask('Supprimer le manuel', `« ${m.title} », ses pages, ses exercices et ses ressources liées seront supprimés. Les résultats déjà enregistrés restent.`, 'Supprimer', true))) return;
   for (const c of m.chapters || []) await W('chap/' + id + '.' + c.id, null, 'delete');
-  for (const [eid, e] of Object.entries(S.exercises)) if (e.manualId === id) await W('exercises/' + eid, null, 'delete');
+  for (const [eid, e] of Object.entries(S.exbase)) if (e.manualId === id) await deleteExercise(eid);
+  for (const a of [m.assetId, m.answerAssetId]) if (a && S.assets) await S.assets.delete(a).catch(() => {});
   for (const [rid, r] of Object.entries(S.resources)) if (r.manualId === id) await W('resources/' + rid, null, 'delete');
   for (const [h, c] of Object.entries(S.codesecret)) if (c.manualId === id) { await W('codes/' + h, null, 'delete'); await W('codesecret/' + h, null, 'delete'); }
   await W('manuals/' + id, null, 'delete'); toast('Manuel supprimé');
@@ -263,14 +273,13 @@ view('admin:codes', main => {
 view('admin:acces', main => {
   main.innerHTML = `<div class="hd"><h1>Accès et Smartschool</h1></div><div class="g2">
    <div class="sheet margin stack"><h2>Qui peut entrer</h2>
-    <p>L'accès à la plateforme passe par le partage de cette page sur claude.ai. Le niveau de partage décide de ce que chacun peut enregistrer :</p>
-    <div class="note">Lien public : les visiteurs extérieurs à votre organisation sont en lecture seule. Ils ne peuvent ni créer de compte, ni faire de devoirs. Invitez-les plutôt avec le bon niveau.</div>
-    <table><tbody><tr><td><b>Contributeur</b></td><td class="sm">Élèves : rejoindre une classe, faire les devoirs, s'entraîner, noter, annoter.</td></tr><tr><td><b>Éditeur</b></td><td class="sm">Professeurs et administrateurs : classes, devoirs, ressources, résultats, import de manuels.</td></tr><tr><td><b>Lecteur</b></td><td class="sm">Consultation seule, rien n'est enregistré.</td></tr></tbody></table>
+    <p>Chacun crée son compte sur le site (adresse e-mail vérifiée, ou Google). Le rôle décide de ce que chacun peut faire, et les règles de sécurité de la base le vérifient :</p>
+    <table><tbody><tr><td><b>Élève</b></td><td class="sm">Rôle de tout nouveau compte : rejoindre une classe avec son code, faire les devoirs, s'entraîner, noter, annoter.</td></tr><tr><td><b>Professeur</b></td><td class="sm">Validé par un administrateur : classes, devoirs, ressources, résultats de ses classes.</td></tr><tr><td><b>Administrateur</b></td><td class="sm">Écoles, utilisateurs, rôles, import de manuels, codes d'activation.</td></tr></tbody></table>
     <h3>Inscriptions</h3>${Object.entries(S.schools).map(([id, s]) => `<label class="choice"><input type="checkbox" data-val="${esc(id)}" ${s.access === 'validation' ? 'checked' : ''}> ${esc(s.name)} : valider chaque nouveau compte</label>`).join('')}
     <p class="sm mut">Les comptes en attente apparaissent dans « Rôles et demandes ».</p></div>
    <div class="sheet stack"><h2>Smartschool</h2>
-    <div class="note">La connexion Smartschool (identification, synchronisation automatique des classes, envoi vers Skore) n'est pas active. Elle demande un serveur enregistré chez Smartschool qui garde une clé secrète client. Cette plateforme n'a pas de serveur et sa base de données est lisible par ses utilisateurs : une clé secrète n'y serait pas en sécurité. Il n'y a donc volontairement pas de champ pour la saisir ici.</div>
-    <p>Ce qui fonctionne à la place :</p><ul><li><b>Classes</b> : import d'un CSV (colonne « classe ») dans Classes.</li><li><b>Résultats</b> : export CSV converti sur le total de votre choix, à encoder ou importer dans Skore.</li><li><b>Identification</b> : le compte claude.ai de chaque utilisateur.</li></ul>
+    <div class="note">La connexion Smartschool (identification, synchronisation automatique des classes, envoi vers Skore) n'est pas active. Elle demande un serveur enregistré chez Smartschool qui garde une clé secrète client. Cette plateforme est un site statique, sans serveur : une clé secrète ne peut pas y être gardée en sécurité. Il n'y a donc volontairement pas de champ pour la saisir ici.</div>
+    <p>Ce qui fonctionne à la place :</p><ul><li><b>Classes</b> : import d'un CSV (colonne « classe ») dans Classes.</li><li><b>Résultats</b> : export CSV converti sur le total de votre choix, à encoder ou importer dans Skore.</li><li><b>Identification</b> : le compte Abaque de chaque utilisateur (e-mail ou Google).</li></ul>
     <button class="btn" id="ac-csv">Importer des classes (CSV)</button></div></div>`;
   $$('[data-val]').forEach(c => c.onchange = () => W('schools/' + c.dataset.val, { access: c.checked ? 'validation' : 'ouvert' }, 'update'));
   $('#ac-csv').onclick = csvClassImport;

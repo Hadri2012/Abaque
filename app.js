@@ -3,7 +3,7 @@
 // ============================================================
 // Abaque — plateforme scolaire (élève, professeur, administrateur)
 // ============================================================
-const APP_URL = 'https://claude.ai/artifact/PHsQ7iEiVxaB7o2z8LHUhZ';
+const APP_URL = location.origin + location.pathname;
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -39,7 +39,7 @@ function toast(msg, kind = '') {
 }
 function errMsg(e) {
   const c = e && e.code;
-  if (c === 'invalid_argument') return "Écriture refusée : votre niveau de partage ne permet pas cette action (ou donnée invalide).";
+  if (c === 'invalid_argument') return "Action refusée : votre rôle ne permet pas cette action (ou donnée invalide).";
   if (c === 'quota_exceeded') return "La base de données est pleine : " + (e.message || '') ;
   if (c === 'resource_exhausted') return "Trop de requêtes en même temps. Réessayez dans un instant.";
   if (c === 'revoked') return "Votre accès a été retiré.";
@@ -55,14 +55,19 @@ let mjReady = null;
 function mathjax() {
   if (!mjReady) {
     window.MathJax = { tex: { inlineMath: [['$', '$'], ['\\(', '\\)']], displayMath: [['$$', '$$']] }, svg: { fontCache: 'global' }, startup: { typeset: false } };
-    mjReady = loadScript('https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js').then(() => window.MathJax.startup.promise).catch(() => null);
+    mjReady = loadScript('https://cdn.jsdelivr.net/npm/mathjax@3.2.2/es5/tex-svg.js').then(() => window.MathJax.startup.promise).then(() => true).catch(() => null);
   }
   return mjReady;
 }
-async function typeset(el) {
-  if (!el || !/\$|\\\(/.test(el.textContent)) return;
-  const ok = await mathjax(); if (!ok || !window.MathJax.typesetPromise) return;
-  try { window.MathJax.typesetClear && window.MathJax.typesetClear([el]); await window.MathJax.typesetPromise([el]); } catch (e) { console.warn(e); }
+// MathJax 3 demande des mises en forme l'une après l'autre : on les met en file d'attente
+let mjQueue = Promise.resolve();
+function typeset(el) {
+  if (!el || !/\$|\\\(/.test(el.textContent)) return Promise.resolve();
+  mjQueue = mjQueue.then(async () => {
+    const ok = await mathjax(); if (!ok || !window.MathJax.typesetPromise || !el.isConnected) return;
+    try { window.MathJax.typesetClear && window.MathJax.typesetClear([el]); await window.MathJax.typesetPromise([el]); } catch (e) { console.warn(e); }
+  });
+  return mjQueue;
 }
 const stripMath = s => String(s || '').replace(/\$\$?([^$]*)\$\$?/g, (m, x) => x.replace(/\\frac\{([^{}]*)\}\{([^{}]*)\}/g, '$1/$2').replace(/\\frac(\d)(\d)/g, '$1/$2').replace(/\\times/g, '×').replace(/\\div/g, '÷').replace(/\\cdot/g, '·').replace(/\\le/g, '≤').replace(/\\ge/g, '≥').replace(/\\sqrt\{([^}]*)\}/g, '√($1)').replace(/[{}\\]/g, ''));
 
@@ -200,28 +205,29 @@ function parseManual(text) {
   M.chapters.forEach(c => { c.pages = c.pages.filter(p => p.blocks.some(b => b.t === 'ex' || (b.s || '').trim())); });
   return { M, errs };
 }
-
 // ============================================================
 // État, capacités, abonnements
+// Chaque rôle ne s'abonne qu'aux documents que les règles de sécurité lui permettent de lire :
+// les collections complètes ne sont plus chargées par tout le monde.
 // ============================================================
 const S = {
   db: null, user: null, assets: null, dl: null, tts: null,
-  uid: null, isOwner: false, canEdit: false, meName: '',
+  uid: null, isOwner: false, canEdit: true, meName: '', role: 'eleve',
   profiles: {}, roles: {}, schools: {}, classes: {}, manuals: {}, exercises: {}, resources: {}, tasks: {}, msgs: {}, work: {}, codesecret: {}, claims: {}, shared: {},
-  priv: { notes: {}, agenda: {}, memory: {}, prefs: {} },
+  licdocs: {}, lic: {}, answers: {}, ans: {}, staff: {},
+  parts: {}, priv: { notes: {}, agenda: {}, memory: {}, prefs: {} },
   loaded: new Set(), view: 'accueil', mode: null, draft: {}, sub: {}, dbFail: false,
-  reader: null, chapCache: {}
+  reader: null, chapCache: {}, grantsDone: {}
 };
 const NEED = ['profiles', 'roles', 'schools', 'classes', 'manuals'];
 const me = () => S.profiles[S.uid] || null;
 const myWork = () => S.work[S.uid] || {};
-const nameOf = uid => { const p = S.profiles[uid]; return p ? ((p.first || '') + ' ' + (p.last || '')).trim() || 'Sans nom' : 'Compte supprimé'; };
+const nameOf = uid => { const p = S.profiles[uid]; if (!p) { const ln = ((me() || {}).linkedNames || {})[uid]; return ln || 'Compte supprimé'; } return ((p.first || '') + ' ' + (p.last || '')).trim() || 'Sans nom'; };
 const initials = uid => { const p = S.profiles[uid] || {}; return ((p.first || '?')[0] + ((p.last || '')[0] || '')).toUpperCase(); };
 const avatar = uid => `<span class="av" style="background:${esc((S.profiles[uid] || {}).color || colorFor(uid))}">${esc(initials(uid))}</span>`;
 const curSchool = () => { const p = me(); return (p && p.curSchool && S.schools[p.curSchool]) ? p.curSchool : (Object.keys(S.schools)[0] || null); };
 
 function baseRole(uid = S.uid) {
-  if (uid === S.uid && S.isOwner) return 'admin';
   const r = S.roles[uid]; if (r && r.role) return r.role;
   const p = S.profiles[uid]; if (!p) return null;
   const sch = S.schools[p.curSchool];
@@ -242,8 +248,10 @@ function myClasses() {
     return (p.classIds || []).includes(id);
   }).map(([id, c]) => ({ id, ...c })).sort((a, b) => (a.name || '').localeCompare(b.name || ''));
 }
-const membersOf = cid => Object.keys(S.profiles).filter(u => (S.profiles[u].classIds || []).includes(cid)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+const membersOf = cid => Object.keys(S.profiles).filter(u => u !== S.uid && !(S.profiles[u] || {})._card && (S.profiles[u].classIds || []).includes(cid)).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
 const studentClassIds = uid => (S.profiles[uid] || {}).classIds || [];
+const teachersOfClass = cid => { const c = S.classes[cid] || {}; return [...new Set([c.teacherUid, ...(c.coTeachers || [])].filter(Boolean))]; };
+const unionTeachers = by => [...new Set(Object.values(by || {}).flat().filter(Boolean))];
 
 // ---------- Écritures (une à la fois par document) ----------
 const wq = {};
@@ -261,6 +269,8 @@ function W(path, data, op = 'set') {
 // fusion : update si le document existe, sinon set
 async function upsert(path, patch, exists) {
   if (exists === undefined) { try { exists = (await S.db.doc(path).get()).exists; } catch { exists = false; } }
+  // un dossier de travail porte la liste des professeurs de l'élève (lecture par les règles)
+  if (!exists && path.startsWith('work/')) { const u = path.slice(5); patch = { teacherUids: (S.profiles[u] || {}).teacherUids || [], ...patch }; }
   return W(path, patch, exists ? 'update' : 'set');
 }
 const privPath = k => 'data/users/' + S.uid + '/' + k;
@@ -276,43 +286,202 @@ function busyEditing() {
 }
 document.addEventListener('focusout', () => { if (pendingRender) setTimeout(() => { if (!busyEditing()) { pendingRender = false; render(); } }, 120); });
 
-function sub(key, ref, after) {
+// ---------- Abonnements par morceaux ----------
+// Une collection de S (ex. S.tasks) est la réunion de plusieurs requêtes autorisées (une par classe…).
+function setPart(coll, part, obj) { (S.parts[coll] || (S.parts[coll] = {}))[part] = obj; recompute(coll); }
+function dropPart(coll, part) { if (S.parts[coll]) { delete S.parts[coll][part]; recompute(coll); } }
+function recompute(coll) {
+  const o = {}; Object.values(S.parts[coll] || {}).forEach(p => Object.assign(o, p));
+  if (coll === 'profiles') { // fiches publiques des enseignants d'abord, profils complets ensuite
+    const cards = {}; Object.entries(S.staff).forEach(([u, c]) => { cards[u] = { ...c, _card: true, classIds: [] }; });
+    S.profiles = { ...cards, ...o }; return;
+  }
+  if (coll === 'roles') { const r = {}; Object.entries(S.staff).forEach(([u, c]) => { if (c.role) r[u] = { role: c.role, approved: true }; }); S.roles = { ...r, ...o }; return; }
+  S[coll] = o;
+  if (coll === 'staff') { recompute('profiles'); recompute('roles'); }
+  if (coll === 'licdocs') { const l = {}; Object.values(o).forEach(x => { (l[x.uid] || (l[x.uid] = {}))[x.manualId + '__' + x.type] = x; }); S.lic = l; }
+  if (coll === 'answers' || coll === 'exbase') mergeAns();
+}
+// les énoncés (exercises) et les réponses (answers) sont stockés à part, puis réunis ici
+function mergeAns() {
+  const base = S.exbase || {}, out = {};
+  Object.entries(base).forEach(([id, e]) => { const a = S.answers[id]; out[id] = a ? { ...e, answer: e.type === 'carte' ? e.answer : a.answer, correct: a.correct, expl: a.expl, shared: a.shared || [] } : e; });
+  S.exercises = out; S.ans = S.answers;
+}
+function subKey(key, ref, coll, part, kind, after) {
   if (S.sub[key]) return;
   const t = setTimeout(() => { if (!S.loaded.has(key)) { S.loaded.add(key); S.slow = true; render(); } }, 10000);
-  S.sub[key] = ref.onSnapshot(snap => {
-    clearTimeout(t);
-    if (snap.docs) { const o = {}; snap.docs.forEach(d => { o[d.id] = d.data(); }); S[key] = o; }
-    else S[key] = snap.exists ? snap.data() : {};
-    if (!snap.metadata || !snap.metadata.fromCache) S.loaded.add(key);
+  const done = () => { clearTimeout(t); S.loaded.add(key); };
+  S.sub[key] = { coll, part, un: ref.onSnapshot(snap => {
+    if (kind === 'doc') setPart(coll, part, snap.exists ? { [snap.id]: snap.data() } : {});
+    else { const o = {}; snap.docs.forEach(d => { o[d.id] = d.data(); }); setPart(coll, part, o); }
+    if (!snap.metadata || !snap.metadata.fromCache) done();
     after && after();
     render();
-  }, e => { clearTimeout(t); console.warn(key, e); S.loaded.add(key); render(); });
+  }, e => {
+    // refus (ex. licence pas encore enregistrée côté serveur) : on relance plus tard, 3 fois au plus
+    done(); console.warn(key, e); delete S.sub[key];
+    const n = (S.retry || (S.retry = {}))[key] = (S.retry[key] || 0) + 1;
+    if (n <= 3) setTimeout(syncSubs, 1500 * n);
+    render();
+  }) };
 }
+const subQ = (key, ref, coll, part, after) => subKey(key, ref, coll, part || key, 'q', after);
+const subD = (key, ref, coll, part, after) => subKey(key, ref, coll, part || key, 'doc', after);
+function unsub(key) { const s = S.sub[key]; if (!s) return; try { s.un(); } catch { } dropPart(s.coll, s.part); delete S.sub[key]; S.loaded.delete(key); }
 function subPriv(k) {
   if (S.sub['priv-' + k] || !S.uid) return;
-  S.sub['priv-' + k] = S.db.doc(privPath(k)).onSnapshot(s => { S.priv[k] = s.exists ? s.data() : {}; (S.privEx || (S.privEx = {}))[k] = s.exists; render(); }, () => {});
+  S.sub['priv-' + k] = { un: S.db.doc(privPath(k)).onSnapshot(s => { S.priv[k] = s.exists ? s.data() : {}; (S.privEx || (S.privEx = {}))[k] = s.exists; render(); }, () => {}) };
+}
+const isLoaded = k => S.loaded.has(k);
+
+// abonnements qui dépendent des classes, des licences et des manuels : recalculés à chaque changement
+function syncSubs() {
+  if (!S.db) return;
+  const want = new Map(), add = (key, fn) => want.set(key, fn), db = S.db;
+  const role = S.role, staff = role === 'prof' || role === 'admin', admin = role === 'admin';
+  const p = (S.parts.profiles || {}).me && S.parts.profiles.me[S.uid] || {};
+  const mine = p.classIds || [];
+  const taught = Object.entries(S.classes).filter(([, c]) => c.teacherUid === S.uid || (c.coTeachers || []).includes(S.uid)).map(([id]) => id);
+  // classes de l'élève : un document par classe
+  mine.forEach(cid => add('cls:' + cid, () => subD('cls:' + cid, db.doc('classes/' + cid), 'classes', 'm:' + cid)));
+  if (!admin) {
+    [...new Set([...mine, ...taught])].forEach(cid => {
+      add('tk:' + cid, () => subQ('tk:' + cid, db.collection('tasks').where('classId', '==', cid), 'tasks'));
+      add('ms:' + cid, () => subQ('ms:' + cid, db.collection('msgs').where('classId', '==', cid), 'msgs'));
+      add('an:' + cid, () => subQ('an:' + cid, db.collection('ann').where('classId', '==', cid), 'shared'));
+    });
+  }
+  if (!staff) {
+    mine.forEach(cid => {
+      add('rs:' + cid, () => subQ('rs:' + cid, db.collection('resources').where('classIds', 'array-contains', cid), 'resources'));
+      add('as:' + cid, () => subQ('as:' + cid, db.collection('answers').where('shared', 'array-contains', cid), 'answers'));
+    });
+    add('rpub', () => subQ('rpub', db.collection('resources').where('private', '==', false), 'resources'));
+  }
+  // manuels avec licence professeur : corrigés et réponses
+  const licP = Object.keys(S.manuals).filter(mid => licOf(S.uid, mid, 'prof'));
+  if (!admin) licP.forEach(mid => {
+    add('al:' + mid, () => subQ('al:' + mid, db.collection('answers').where('manualId', '==', mid), 'answers'));
+    if (!staff) add('rc:' + mid, () => subQ('rc:' + mid, db.collection('resources').where('cat', '==', 'corrige').where('manualId', '==', mid), 'resources'));
+  });
+  // professeur : réponses des manuels gratuits, des manuels de ses classes, et de ses propres exercices
+  if (staff && !admin) {
+    const mids = new Set(Object.keys(S.manuals).filter(mid => S.manuals[mid].free));
+    taught.forEach(cid => ((S.classes[cid] || {}).manualIds || []).forEach(mid => { if (S.manuals[mid]) mids.add(mid); }));
+    mids.forEach(mid => { if (licP.includes(mid)) return; add('al:' + mid, () => { ensureGrant(mid).then(() => subQ('al:' + mid, db.collection('answers').where('manualId', '==', mid), 'answers')); }); });
+    add('aown', () => subQ('aown', db.collection('answers').where('owner', '==', S.uid), 'answers'));
+  }
+  for (const [k, fn] of want) if (!S.sub[k]) fn();
+  for (const k of Object.keys(S.sub)) if (/^(cls|tk|ms|an|rs|as|al|rc):/.test(k) && !want.has(k)) unsub(k);
 }
 
+// accès à un manuel par une classe : on déclare la classe (les règles la revérifient à chaque lecture)
+async function ensureGrant(mid) {
+  if (!mid || S.role === 'admin') return;
+  const m = S.manuals[mid] || {};
+  if (m.free || licOf(S.uid, mid, 'eleve') || licOf(S.uid, mid, 'prof')) return;
+  const p = me() || {};
+  const via = [...(p.classIds || []), ...Object.keys(S.classes).filter(c => S.classes[c].teacherUid === S.uid || (S.classes[c].coTeachers || []).includes(S.uid))]
+    .find(c => ((S.classes[c] || {}).manualIds || []).includes(mid));
+  if (!via || S.grantsDone[mid] === via) return;
+  try { await S.db.doc('grants/' + S.uid + '_' + mid).set({ uid: S.uid, manualId: mid, via, at: now() }); S.grantsDone[mid] = via; } catch (e) { console.warn('grant', e); }
+}
+
+// ---------- Réponses des élèves : une tentative enregistrée ouvre la réponse ----------
+// La tentative (attempts/) ne se modifie plus : la première réponse reste la référence.
+async function revealAnswers(ids, givens = {}) {
+  const need = [...new Set(ids)].filter(id => S.exbase[id] && S.exbase[id].type !== 'carte' && !S.answers[id]);
+  if (!need.length) return;
+  const got = {};
+  await Promise.all(need.map(async id => {
+    if (!isStaff()) { try { await S.db.doc('attempts/' + S.uid + '_' + id).set({ uid: S.uid, exId: id, a: String(givens[id] ?? ''), at: now() }); } catch { /* déjà tentée */ } }
+    try { const s = await S.db.doc('answers/' + id).get(); if (s.exists) got[id] = s.data(); } catch { }
+  }));
+  setPart('answers', 'rev', { ...((S.parts.answers || {}).rev || {}), ...got });
+}
+// réponses déjà ouvertes (tentative faite, partage) : lecture seule, sans tentative
+async function ensureAnswers(ids) {
+  const need = [...new Set(ids)].filter(id => S.exbase[id] && S.exbase[id].type !== 'carte' && !S.answers[id]);
+  if (!need.length) return false;
+  const got = {};
+  await Promise.all(need.map(async id => { try { const s = await S.db.doc('answers/' + id).get(); if (s.exists) got[id] = s.data(); } catch { } }));
+  if (!Object.keys(got).length) return false;
+  setPart('answers', 'rev', { ...((S.parts.answers || {}).rev || {}), ...got }); return true;
+}
+// enregistrement d'un exercice : l'énoncé d'un côté, la réponse de l'autre
+async function saveExercise(id, data) {
+  const { answer, correct, expl, shared, ...ex } = data;
+  if (data.type === 'carte') ex.answer = answer || '';
+  if (!(await W('exercises/' + id, ex))) return false;
+  if (data.type === 'carte') return true;
+  return W('answers/' + id, { manualId: data.manualId || null, chId: data.chId || null, answer: answer || '', correct: correct || 0, expl: expl || '', owner: data.owner || S.uid, shared: (S.answers[id] || {}).shared || [] });
+}
+async function deleteExercise(id) { if (S.exbase[id] && S.exbase[id].type !== 'carte') await W('answers/' + id, null, 'delete'); return W('exercises/' + id, null, 'delete'); }
+
+// ---------- Démarrage ----------
 async function boot() {
   S.dbFail = false;
-  try { localStorage.removeItem('abaque-deconnecte'); } catch { } // ancien verrou de déconnexion (pouvait bloquer la connexion)
   try {
     const [db, user] = await Promise.all([claude.use('db'), claude.use('user')]);
     S.db = db; S.user = user;
     if (!db || !user) { S.dbFail = !db ? 'db' : 'user'; return doRender(); }
     S.uid = await user.id();
-    S.isOwner = (await user.isOwner()) ?? false;
-    S.canEdit = (await user.canEdit()) ?? false;
     try { const mm = await user.me(); S.meName = (mm && mm.name) || ''; } catch { }
     if (!S.uid) { S.dbFail = 'id'; return doRender(); }
-    ['profiles', 'roles', 'schools', 'classes', 'manuals', 'exercises', 'resources', 'tasks', 'msgs', 'work', 'shared'].forEach(k => sub(k, db.collection(k === 'shared' ? 'ann' : k)));
+    // rôle : roles/{uid} ; amorçage du premier administrateur par config/admins
+    let rs = await db.doc('roles/' + S.uid).get();
+    if (!rs.exists) {
+      const ca = await db.doc('config/admins').get();
+      if (ca.exists && (ca.data().uids || []).includes(S.uid)) { await db.doc('roles/' + S.uid).set({ role: 'admin', approved: true, by: S.uid, at: now() }); rs = await db.doc('roles/' + S.uid).get(); }
+    }
+    S.role = rs.exists ? rs.data().role || 'eleve' : 'eleve';
+    S.isOwner = S.role === 'admin';
+    const staff = S.role === 'prof' || S.role === 'admin', admin = S.role === 'admin';
+    const after = () => syncSubs();
+    // pour tout le monde
+    subD('me', db.doc('profiles/' + S.uid), 'profiles', 'me', () => { S.loaded.add('profiles'); if (!staff) S.loaded.add('classes'); after(); });
+    subD('role', db.doc('roles/' + S.uid), 'roles', 'me', () => { S.loaded.add('roles'); const r = (S.roles[S.uid] || {}).role || 'eleve'; if (r !== S.role) location.reload(); });
+    subQ('schools', db.collection('schools'), 'schools', 'all', () => S.loaded.add('schools'));
+    subQ('manuals', db.collection('manuals'), 'manuals', 'all', () => { S.loaded.add('manuals'); after(); });
+    subQ('exercises', db.collection('exercises'), 'exbase', 'all');
+    subQ('staff', db.collection('staff'), 'staff', 'all');
+    subD('work', db.doc('work/' + S.uid), 'work', 'me');
+    subQ('lic', admin ? db.collection('licenses') : db.collection('licenses').where('uid', '==', S.uid), 'licdocs', 'all', after);
+    if (staff) {
+      subQ('roles', db.collection('roles'), 'roles', 'all');
+      subQ('resources', db.collection('resources'), 'resources', 'all');
+    }
+    if (admin) {
+      subQ('profiles', db.collection('profiles'), 'profiles', 'all');
+      subQ('classes', db.collection('classes'), 'classes', 'all', () => { S.loaded.add('classes'); after(); });
+      subQ('works', db.collection('work'), 'work', 'all');
+      subQ('tasks', db.collection('tasks'), 'tasks', 'all');
+      subQ('msgs', db.collection('msgs'), 'msgs', 'all');
+      subQ('ann', db.collection('ann'), 'shared', 'all');
+      subQ('answers', db.collection('answers'), 'answers', 'all');
+    } else if (staff) {
+      let a = false, b = false; const ok = () => { if (a && b) S.loaded.add('classes'); after(); };
+      subQ('ct', db.collection('classes').where('teacherUid', '==', S.uid), 'classes', 'ct', () => { a = true; ok(); });
+      subQ('cc', db.collection('classes').where('coTeachers', 'array-contains', S.uid), 'classes', 'cc', () => { b = true; ok(); });
+      subQ('stu', db.collection('profiles').where('teacherUids', 'array-contains', S.uid), 'profiles', 'stu');
+      subQ('works', db.collection('work').where('teacherUids', 'array-contains', S.uid), 'work', 'stu');
+    }
     ['notes', 'agenda', 'memory', 'prefs'].forEach(subPriv);
     claude.use('assets').then(a => { S.assets = a; render(); });
     claude.use('downloads').then(d => { S.dl = d; });
     claude.use('tts').then(t => { S.tts = t; });
   } catch (e) { console.warn(e); S.dbFail = 'err:' + ((e && (e.message || e.code)) || e); doRender(); }
 }
-function subCodes() { if (isStaff()) { sub('codesecret', S.db.collection('codesecret')); sub('claims', S.db.collection('claims')); } }
+// codes d'activation : administrateurs seulement
+function subCodes() { if (S.role === 'admin' && mode() === 'admin') { subQ('codesecret', S.db.collection('codesecret'), 'codesecret', 'all'); subQ('claims', S.db.collection('claims'), 'claims', 'all'); } }
+// fiche publique de l'enseignant (nom affiché aux élèves), tenue à jour
+function syncStaffCard() {
+  const p = me(); if (!p || !['prof', 'admin'].includes(S.role)) return;
+  const c = S.staff[S.uid], want = { first: p.first || '', last: p.last || '', color: p.color || colorFor(S.uid), role: S.role };
+  if (!c || c.first !== want.first || c.last !== want.last || c.color !== want.color || c.role !== want.role) { if (S._cardBusy) return; S._cardBusy = true; W('staff/' + S.uid, want).finally(() => { S._cardBusy = false; }); }
+}
+
 
 // ---------- Modale ----------
 function modal(title, body, opts = {}) {
@@ -398,17 +567,18 @@ function doRender() {
   if (busyEditing()) { pendingRender = true; return; }
   if (S.dbFail) {
     nav.innerHTML = ''; top.innerHTML = ''; top.dataset.sig = '';
-    const why = { db: "la base de données d'Abaque n'est pas disponible dans cette vue", user: "votre identité claude.ai n'est pas transmise à la page", id: "vous n'êtes pas connecté à claude.ai dans cette vue" }[S.dbFail] || ('erreur : ' + String(S.dbFail).replace(/^err:/, ''));
+    const why = { db: "la base de données d'Abaque n'est pas disponible", user: "votre identité n'a pas pu être lue", id: "vous n'êtes pas connecté" }[S.dbFail] || ('erreur : ' + String(S.dbFail).replace(/^err:/, ''));
     main.innerHTML = `<div class="sheet margin" style="max-width:640px"><h1>Connexion impossible</h1><p>Abaque n'a pas pu vous reconnaître : <b>${esc(why)}</b>.</p>
-      <ul><li>Vérifiez que vous êtes connecté à claude.ai (application ou navigateur).</li><li>Ouvrez Abaque avec le lien partagé par l'administrateur.</li><li>Sur téléphone, si l'application Claude n'y arrive pas, ouvrez le lien dans le navigateur (Safari, Chrome…).</li></ul>
-      <button class="btn p" id="retry">Réessayer</button></div>`;
+      <ul><li>Vérifiez votre connexion à Internet.</li><li>Rechargez la page, ou déconnectez-vous puis reconnectez-vous.</li></ul>
+      <div class="row"><button class="btn p" id="retry">Réessayer</button><button class="btn" id="retry-out">Se déconnecter</button></div></div>`;
+    $('#retry-out').onclick = () => window.abaqueAuth && window.abaqueAuth.signOut();
     $('#retry').onclick = () => { main.innerHTML = '<div class="load"><div class="hand">Nouvelle tentative…</div></div>'; boot(); };
     return;
   }
   if (!NEED.every(k => S.loaded.has(k))) return;
-  if (loggedOut()) { nav.innerHTML = ''; top.innerHTML = ''; top.dataset.sig = ''; return renderLoggedOut(main); }
   const p = me();
-  if (!p) { nav.innerHTML = ''; top.innerHTML = ''; return renderSignup(main); }
+  if (!p) { nav.innerHTML = ''; top.innerHTML = ''; top.dataset.sig = ''; return renderSignup(main); }
+  syncStaffCard();
   const m = mode();
   // barre du haut
   const schoolIds = (p.schoolIds || []).filter(id => S.schools[id]);
@@ -425,6 +595,7 @@ function doRender() {
   }
   if (!m) { nav.innerHTML = ''; return renderPending(main); }
   subCodes();
+  if (isStaff()) gradePending();
   const items = NAV[m];
   if (S.view !== 'lecture' && !VIEWS[m + ':' + S.view] && !VIEWS[S.view]) S.view = 'accueil';
   nav.innerHTML = items.map(it => it.length === 1 ? `<div class="grp">${esc(it[0])}</div>` : `<a href="#${it[0]}" class="${S.view === it[0] ? 'on' : ''}" ${S.view === it[0] ? 'aria-current="page"' : ''}>${ico(it[2])}<span>${esc(it[1])}</span></a>`).join('');
@@ -441,63 +612,53 @@ function doRender() {
 }
 
 // ---------- Déconnexion ----------
-// L'identité vient du compte claude.ai : la page ne peut pas fermer cette session-là.
-// « Se déconnecter » ferme Abaque sur cet appareil (écran verrouillé, données effacées de l'écran).
-// la déconnexion dure le temps de l'onglet (sessionStorage) : elle ne peut plus bloquer la connexion suivante
-const OUT_KEY = 'abaque-session-fermee';
-function loggedOut() { if (S.out !== undefined) return S.out; try { return sessionStorage.getItem(OUT_KEY) === '1'; } catch { return false; } }
+// « Se déconnecter » ferme vraiment la session Firebase et efface les données gardées sur l'appareil.
 async function logout() {
-  if (!(await ask('Se déconnecter', "Abaque se ferme dans cet onglet. Sur un appareil partagé, déconnectez-vous aussi de votre compte claude.ai : sinon, la personne suivante pourrait rouvrir votre espace.", 'Se déconnecter'))) return;
-  S.out = true; try { sessionStorage.setItem(OUT_KEY, '1'); } catch { }
+  if (!(await ask('Se déconnecter', "Vous allez être déconnecté d'Abaque sur cet appareil. Les données gardées sur l'appareil pour aller plus vite sont effacées.", 'Se déconnecter'))) return;
   try { S.tts && S.tts.stop(); } catch { }
-  closeModal(); closeImm(); S.run = null; S.reader = null; S.mem = null; S.draft = {}; S.mode = null; S.view = 'accueil';
-  try { if (location.hash !== '#accueil') location.hash = 'accueil'; } catch { }
-  render();
-}
-function renderLoggedOut(main) {
-  main.innerHTML = `<div class="sheet margin" style="max-width:600px"><h1>Vous êtes déconnecté</h1>
-    <p>Abaque est fermé sur cet appareil.</p>
-    <p class="sm mut">Abaque utilise votre compte claude.ai pour vous reconnaître. Si l'ordinateur est partagé, déconnectez-vous aussi de claude.ai : sinon, la personne suivante pourrait rouvrir votre espace.</p>
-    <button class="btn p" id="relog">Se reconnecter</button></div>`;
-  $('#relog').onclick = () => { S.out = false; try { sessionStorage.removeItem(OUT_KEY); } catch { } render(); };
+  closeModal(); closeImm();
+  window.abaqueAuth && window.abaqueAuth.signOut();
 }
 function renderSignup(main) {
   const schools = Object.entries(S.schools);
-  const noSchool = !schools.length;
+  const noSchool = !schools.length, adm = S.role === 'admin';
   main.innerHTML = `<div class="sheet margin" style="max-width:720px">
-    <h1>Créer mon compte</h1>
-    <p class="mut">Votre compte est lié à votre connexion claude.ai : pas de mot de passe à retenir.</p>
-    ${noSchool && !S.isOwner ? `<div class="note">Aucune école n'est encore configurée. L'administrateur (propriétaire de cette page) doit d'abord créer l'établissement.</div>` : ''}
+    <h1>Créer mon profil</h1>
+    <p class="mut">Connecté avec <b>${esc((window.abaqueAuth && window.abaqueAuth.email()) || '')}</b>. Abaque ne demande que votre prénom et votre nom.</p>
+    ${noSchool && !adm ? `<div class="note">Aucune école n'est encore configurée. L'administrateur doit d'abord créer l'établissement.</div>` : ''}
     <form id="su" class="stack">
-      <div class="g2"><div><label for="su-f">Prénom</label><input id="su-f" required autocomplete="given-name" value="${esc((S.meName || '').split(' ')[0])}"></div>
-      <div><label for="su-l">Nom</label><input id="su-l" required autocomplete="family-name" value="${esc((S.meName || '').split(' ').slice(1).join(' '))}"></div></div>
-      ${S.isOwner ? `<div class="note i">Vous êtes le propriétaire de cette page : vous serez <b>administrateur</b> de l'établissement.</div>` : `<div><label>Je suis</label><div class="row"><label class="choice" style="margin:0"><input type="radio" name="su-r" value="eleve" checked> Élève</label><label class="choice" style="margin:0"><input type="radio" name="su-r" value="prof"> Professeur <span class="mut sm">(validé par l'administrateur)</span></label></div></div>`}
-      ${noSchool ? (S.isOwner ? `<div><label for="su-sn">Nom de votre établissement</label><input id="su-sn" required placeholder="Ex. Athénée royal de …"></div>` : '') :
+      <div class="g2"><div><label for="su-f">Prénom</label><input id="su-f" required maxlength="80" autocomplete="given-name" value="${esc((S.meName || '').split(' ')[0])}"></div>
+      <div><label for="su-l">Nom</label><input id="su-l" required maxlength="80" autocomplete="family-name" value="${esc((S.meName || '').split(' ').slice(1).join(' '))}"></div></div>
+      ${adm ? `<div class="note i">Vous êtes inscrit comme <b>administrateur</b> de l'établissement.</div>` : `<div><label>Je suis</label><div class="row"><label class="choice" style="margin:0"><input type="radio" name="su-r" value="eleve" checked> Élève</label><label class="choice" style="margin:0"><input type="radio" name="su-r" value="prof"> Professeur <span class="mut sm">(validé par l'administrateur)</span></label></div></div>`}
+      ${noSchool ? (adm ? `<div><label for="su-sn">Nom de votre établissement</label><input id="su-sn" required placeholder="Ex. Athénée royal de …"></div>` : '') :
       `<div><label for="su-s">École</label><select id="su-s">${schools.map(([id, s]) => `<option value="${esc(id)}">${esc(s.name)}</option>`).join('')}</select></div>`}
-      ${S.isOwner ? '' : `<div><label for="su-c">Code de classe (facultatif)</label><input id="su-c" placeholder="Donné par votre professeur" autocomplete="off" style="text-transform:uppercase"></div>`}
-      <div class="row"><button class="btn p" ${noSchool && !S.isOwner ? 'disabled' : ''}>Créer mon compte</button><button type="button" class="btn" id="su-ss">Se connecter via Smartschool</button></div>
+      ${adm ? '' : `<div><label for="su-c">Code de classe (facultatif)</label><input id="su-c" placeholder="Donné par votre professeur" autocomplete="off" style="text-transform:uppercase"></div>`}
+      <label class="choice"><input type="checkbox" id="su-ok" required> J'ai lu la <a href="confidentialite.html" target="_blank" rel="noopener">politique de confidentialité</a> et j'accepte qu'Abaque enregistre mon prénom, mon nom, mon adresse e-mail et mon travail scolaire. <span class="mut sm">(Si tu es mineur, parles-en avec tes parents.)</span></label>
+      <div class="row"><button class="btn p" ${noSchool && !adm ? 'disabled' : ''}>Créer mon profil</button><button type="button" class="btn" id="su-ss">Se connecter via Smartschool</button><button type="button" class="btn" id="su-out">Se déconnecter</button></div>
     </form></div>`;
   $('#su-ss').onclick = smartschoolInfo;
+  $('#su-out').onclick = () => window.abaqueAuth && window.abaqueAuth.signOut();
   $('#su').onsubmit = async e => {
     e.preventDefault();
     const first = $('#su-f').value.trim(), last = $('#su-l').value.trim(); if (!first || !last) return;
+    if (!$('#su-ok').checked) return toast('Cochez la case de consentement.', 'err');
     let sid = $('#su-s') ? $('#su-s').value : null;
     if (!sid && $('#su-sn')) { sid = nid(); if (!await W('schools/' + sid, { name: $('#su-sn').value.trim() || 'Mon école', access: 'ouvert', createdAt: now() })) return; }
     const r = (document.querySelector('[name=su-r]:checked') || {}).value;
-    const prof = { first, last, color: colorFor(S.uid), schoolIds: sid ? [sid] : [], curSchool: sid, classIds: [], activated: [], linked: [], requestedRole: r === 'prof' ? 'prof' : null, createdAt: now() };
+    const prof = { first, last, color: colorFor(S.uid), schoolIds: sid ? [sid] : [], curSchool: sid, classIds: [], teacherUids: [], teachersBy: {}, linked: [], linkedNames: {}, requestedRole: r === 'prof' ? 'prof' : null, consentAt: now(), createdAt: now() };
     const code = $('#su-c') && $('#su-c').value.trim().toUpperCase();
-    if (code) { const c = Object.entries(S.classes).find(([, x]) => x.code === code); if (c) { prof.classIds = [c[0]]; if (c[1].schoolId && !prof.schoolIds.includes(c[1].schoolId)) prof.schoolIds.push(c[1].schoolId); } else toast('Code de classe inconnu : vous pourrez le saisir plus tard.', 'err'); }
-    try { await S.db.doc('profiles/' + S.uid).set(prof); toast('Compte créé. Bienvenue !'); }
-    catch (er) { if (er && er.code === 'invalid_argument') readOnlyHelp(); else toast(errMsg(er), 'err'); }
+    if (code) {
+      const cc = await S.db.doc('classcodes/' + code).get();
+      if (cc.exists) { const c = cc.data(); prof.classIds = [c.classId]; prof.joinCode = code; prof.teachersBy = { [c.classId]: c.teachers || [] }; prof.teacherUids = [...(c.teachers || [])]; if (c.schoolId && !prof.schoolIds.includes(c.schoolId)) prof.schoolIds.push(c.schoolId); }
+      else toast('Code de classe inconnu : vous pourrez le saisir plus tard.', 'err');
+    }
+    try { await S.db.doc('profiles/' + S.uid).set(prof); if (prof.classIds.length) await upsert('work/' + S.uid, { teacherUids: prof.teacherUids }, false); toast('Profil créé. Bienvenue !'); }
+    catch (er) { toast(errMsg(er), 'err'); }
   };
-}
-function readOnlyHelp() {
-  modal('Accès en lecture seule', `<p>Votre accès à Abaque ne permet pas d'enregistrer de données : vous l'avez probablement ouvert avec un <b>lien public</b>. Avec un lien public, les personnes extérieures à l'organisation peuvent seulement regarder ; elles ne peuvent pas créer de compte.</p>
-   <p>Demandez à l'administrateur de vous <b>inviter</b> depuis le menu Partager de claude.ai :</p><ul><li>élèves : niveau <b>Contributeur</b> ;</li><li>professeurs : niveau <b>Éditeur</b>.</li></ul>`);
 }
 function smartschoolInfo() {
   modal('Smartschool', `<p>La connexion via Smartschool demande un serveur enregistré auprès de Smartschool, qui échange une clé secrète avec eux. Cette plateforme est une page sans serveur : elle ne peut pas faire cet échange de façon sûre, donc la connexion Smartschool n'est pas active ici.</p>
-  <p>Ce qui fonctionne à la place :</p><ul><li>votre compte claude.ai sert d'identifiant ;</li><li>les professeurs peuvent importer leurs classes depuis un fichier CSV (exporté de Smartschool ou d'un tableur) ;</li><li>les résultats s'exportent en CSV pour être encodés dans Skore.</li></ul>`);
+  <p>Ce qui fonctionne à la place :</p><ul><li>votre compte Abaque (adresse e-mail ou Google) sert d'identifiant ;</li><li>les professeurs peuvent importer leurs classes depuis un fichier CSV (exporté de Smartschool ou d'un tableur) ;</li><li>les résultats s'exportent en CSV pour être encodés dans Skore.</li></ul>`);
 }
 function renderPending(main) {
   main.innerHTML = `<div class="sheet margin" style="max-width:640px"><h1>Compte en attente</h1><p>Votre établissement valide les nouveaux comptes. Un administrateur doit accepter votre inscription avant que vous puissiez accéder à votre espace.</p><p class="mut sm">Cette page se mettra à jour toute seule dès que ce sera fait.</p></div>`;
@@ -506,12 +667,43 @@ function renderPending(main) {
 // ---------- Actions communes ----------
 async function joinClass(code) {
   code = String(code || '').trim().toUpperCase(); if (!code) return;
-  const c = Object.entries(S.classes).find(([, x]) => x.code === code);
-  if (!c) return toast('Aucune classe ne correspond à ce code.', 'err');
-  const p = me(); if ((p.classIds || []).includes(c[0])) return toast('Vous êtes déjà dans cette classe.');
-  const patch = { classIds: [...(p.classIds || []), c[0]] };
-  if (c[1].schoolId && !(p.schoolIds || []).includes(c[1].schoolId)) patch.schoolIds = [...(p.schoolIds || []), c[1].schoolId];
-  if (await W('profiles/' + S.uid, patch, 'update')) toast('Vous avez rejoint la classe ' + (c[1].name || ''));
+  const cc = await S.db.doc('classcodes/' + code).get();
+  if (!cc.exists) return toast('Aucune classe ne correspond à ce code.', 'err');
+  const c = cc.data(), p = me(); if ((p.classIds || []).includes(c.classId)) return toast('Vous êtes déjà dans cette classe.');
+  const teachersBy = { ...(p.teachersBy || {}), [c.classId]: c.teachers || [] };
+  const patch = { classIds: [...(p.classIds || []), c.classId], joinCode: code, teachersBy, teacherUids: unionTeachers(teachersBy) };
+  if (c.schoolId && !(p.schoolIds || []).includes(c.schoolId)) patch.schoolIds = [...(p.schoolIds || []), c.schoolId];
+  if (await W('profiles/' + S.uid, patch, 'update')) { await upsert('work/' + S.uid, { teacherUids: patch.teacherUids }, !!S.work[S.uid]); toast('Vous avez rejoint la classe ' + (c.name || '')); }
+}
+// retirer un élève d'une classe / le déplacer (professeur ou administrateur)
+async function setStudentClasses(u, classIds) {
+  const p = S.profiles[u] || {}, by = { ...(p.teachersBy || {}) };
+  Object.keys(by).forEach(c => { if (!classIds.includes(c)) by[c] = []; });
+  classIds.forEach(c => { if (S.classes[c]) by[c] = teachersOfClass(c); });
+  const teacherUids = unionTeachers(by);
+  if (!(await W('profiles/' + u, { classIds, teachersBy: by, teacherUids }, 'update'))) return false;
+  await W('work/' + u, { teacherUids }, 'update');
+  return true;
+}
+// après un changement de titulaire ou de co-titulaires : les élèves de la classe sont mis à jour
+async function syncClassTeachers(cid) {
+  const c = S.classes[cid]; if (!c) return;
+  await W('classcodes/' + c.code, { classId: cid, name: c.name, schoolId: c.schoolId || null, teachers: teachersOfClass(cid) });
+  for (const u of membersOf(cid)) await setStudentClasses(u, studentClassIds(u));
+}
+// création d'une classe : la classe, puis ses manuels un par un (contrôlés par les règles), puis son code
+async function createClass(data) {
+  const id = nid(), code = mkCode(6), mids = data.manualIds || [];
+  if (!(await W('classes/' + id, { coTeachers: [], free: true, createdAt: now(), ...data, manualIds: mids.slice(0, 1), code }))) return null;
+  for (let i = 1; i < mids.length; i++) await W('classes/' + id, { manualIds: mids.slice(0, i + 1), lastManual: mids[i] }, 'update');
+  await W('classcodes/' + code, { classId: id, name: data.name, schoolId: data.schoolId || null, teachers: [data.teacherUid, ...(data.coTeachers || [])] });
+  return id;
+}
+async function newClassCode(cid) {
+  const c = S.classes[cid], code = mkCode(6);
+  if (!(await W('classes/' + cid, { code }, 'update'))) return;
+  if (c.code) await W('classcodes/' + c.code, null, 'delete');
+  await W('classcodes/' + code, { classId: cid, name: c.name, schoolId: c.schoolId || null, teachers: teachersOfClass(cid) });
 }
 // ---------- Licences (codes à usage unique, élève ou professeur, durée définie) ----------
 const DUR_U = { j: 'jour(s)', s: 'semaine(s)', m: 'mois', a: 'an(s)' };
@@ -521,29 +713,28 @@ function addDur(t, d) {
   return x.getTime();
 }
 const durLabel = d => d && d.until ? "jusqu'au " + new Date(d.until).toLocaleDateString('fr-BE') : d && d.dur ? d.dur.n + ' ' + DUR_U[d.dur.u] + " après l'activation" : 'illimitée';
+// licences : documents licenses/{uid}_{manuel}_{type} (la date de fin est aussi vérifiée par les règles)
 function licOf(uid, mid, type) {
-  const p = S.profiles[uid] || {}, l = (p.licenses || {})[mid + '__' + type];
+  const l = (S.lic[uid] || {})[mid + '__' + type];
   if (l && (!l.until || l.until > now())) return l;
-  if (type === 'eleve' && (p.activated || []).includes(mid)) return { until: null, legacy: true };
   return null;
 }
-const licAny = (uid, mid, type) => [uid, ...((S.profiles[uid] || {}).linked || [])].some(u => licOf(u, mid, type));
+const licAny = (uid, mid, type) => licOf(uid, mid, type);
 // accès aux corrigés : administrateur, professeur qui a le manuel, élève qui a une licence professeur
 function ansAccess(mid) {
   if (mode() === 'admin' || (mode() === 'prof' && baseRole() === 'admin')) return true;
   if (mode() === 'prof') return accessibleManuals().has(mid);
   return licAny(S.uid, mid, 'prof');
 }
-// retire une licence d'un compte (clé « manuel__type » ou « old:manuel » pour les anciennes activations)
+// retire une licence d'un compte (clé « manuel__type »)
 async function revokeLicense(uid, k) {
-  const p = S.profiles[uid]; if (!p) return false;
-  if (k.startsWith('old:')) return W('profiles/' + uid, { activated: (p.activated || []).filter(x => x !== k.slice(4)) }, 'update');
-  return W('profiles/' + uid, { licenses: { [k]: null } }, 'update');
+  const [mid, type] = k.split('__');
+  return W('licenses/' + uid + '_' + mid + '_' + type, null, 'delete');
 }
 // supprime un code ; s'il a été utilisé, retire aussi la licence qu'il a donnée
 async function deleteCode(h) {
   const c = (S.claims || {})[h];
-  if (c && c.uid) { const k = c.manualId + '__' + (c.type || 'eleve'), l = ((S.profiles[c.uid] || {}).licenses || {})[k]; if (l && (!l.h || l.h === h)) await revokeLicense(c.uid, k); await W('claims/' + h, null, 'delete'); }
+  if (c && c.uid) { const k = c.manualId + '__' + (c.type || 'eleve'), l = (S.lic[c.uid] || {})[k]; if (l && (!l.h || l.h === h)) await revokeLicense(c.uid, k); await W('claims/' + h, null, 'delete'); }
   await W('codes/' + h, null, 'delete'); return W('codesecret/' + h, null, 'delete');
 }
 async function activateCode(code) {
@@ -556,21 +747,21 @@ async function activateCode(code) {
   if (d.expires && d.expires < now()) return toast('Ce code a expiré.', 'err');
   const role = mode(); // l'espace actif compte : un administrateur en « Espace élève » est traité comme un élève
   if (type === 'eleve' && role !== 'eleve') return toast("C'est une licence élève : elle s'utilise avec un compte élève.", 'err');
-  // usage unique : on réserve le code, puis on vérifie que personne ne l'a déjà utilisé
-  const cref = S.db.doc('claims/' + h);
+  if (type === 'eleve' && S.role === 'prof') return toast("C'est une licence élève : elle s'utilise avec un compte élève.", 'err');
+  // usage unique : la « claim » ne peut être créée qu'une fois (règles), dans le même lot que la licence
+  const until = d.until || (d.dur ? addDur(now(), d.dur) : null);
+  const k = d.manualId + '__' + type, old = (S.lic[S.uid] || {})[k];
+  const keep = old && (!old.until || old.until > now()) && (!old.until || (until && old.until > until));
+  const lic = { uid: S.uid, manualId: d.manualId, type, until: keep ? old.until : until, h, at: now() };
   try {
-    const lease = await cref.acquire({ holder: S.uid, ttlMs: 15000 });
-    if (!lease.acquired) return toast('Ce code est en cours d\'utilisation. Réessayez dans un instant.', 'err');
-    const c = await cref.get();
-    if (c.exists && c.data().uid) return toast(c.data().uid === S.uid ? 'Vous avez déjà utilisé ce code.' : 'Ce code a déjà été utilisé : chaque code ne vaut qu\'une fois.', 'err');
-    const until = d.until || (d.dur ? addDur(now(), d.dur) : null);
-    await cref.set({ uid: S.uid, at: now(), manualId: d.manualId, type, until });
-    const k = d.manualId + '__' + type, old = (me().licenses || {})[k];
-    const lic = { type, until: old && (!old.until || (until && old.until > until)) && (!old.until || old.until > now()) ? old.until : until, at: now(), h };
-    if (!(await W('profiles/' + S.uid, { licenses: { [k]: lic } }, 'update'))) return;
-    const fin = lic.until ? " jusqu'au " + new Date(lic.until).toLocaleDateString('fr-BE') : '';
-    toast(type === 'prof' && role === 'eleve' ? `Licence professeur activée sur un compte élève : accès aux corrigés de « ${m.title} »${fin}.` : `Licence ${type === 'prof' ? 'professeur' : 'élève'} activée : « ${m.title} »${fin}.`);
-  } catch (e) { toast(errMsg(e), 'err'); }
+    await S.db.batch().set('claims/' + h, { uid: S.uid, at: now(), manualId: d.manualId, type, until })
+      .set('licenses/' + S.uid + '_' + d.manualId + '_' + type, lic).commit();
+  } catch (e) {
+    const c = await S.db.doc('claims/' + h).get();
+    return toast(c.exists ? 'Vous avez déjà utilisé ce code.' : "Ce code a déjà été utilisé : chaque code ne vaut qu'une fois.", 'err');
+  }
+  const fin = lic.until ? " jusqu'au " + new Date(lic.until).toLocaleDateString('fr-BE') : '';
+  toast(type === 'prof' && role === 'eleve' ? `Licence professeur activée sur un compte élève : accès aux corrigés de « ${m.title} »${fin}.` : `Licence ${type === 'prof' ? 'professeur' : 'élève'} activée : « ${m.title} »${fin}.`);
 }
 function promptBox(title, label, onOk, ph = '') {
   const b = modal(title, `<form><label for="pb">${esc(label)}</label><input id="pb" autocomplete="off" placeholder="${esc(ph)}" style="text-transform:uppercase"><div class="row" style="margin-top:14px"><button class="btn p">Valider</button></div></form>`);
@@ -582,7 +773,7 @@ function accessibleManuals(uid = S.uid) {
   const out = new Set(), self = uid === S.uid;
   if (self && baseRole() === 'admin' && mode() !== 'eleve') { Object.keys(S.manuals).forEach(id => out.add(id)); return out; }
   Object.entries(S.manuals).forEach(([id, m]) => { if (m.free) out.add(id); });
-  const p = S.profiles[uid] || {}, users = [uid, ...(p.linked || [])];
+  const p = S.profiles[uid] || {}, users = [uid];
   if (self && mode() === 'prof') { Object.keys(S.manuals).forEach(id => { if (users.some(u => licOf(u, id, 'prof'))) out.add(id); }); return out; }
   users.forEach(u => {
     const q = S.profiles[u] || {};
@@ -593,14 +784,12 @@ function accessibleManuals(uid = S.uid) {
 }
 const staffManuals = () => { const acc = accessibleManuals(); return Object.entries(S.manuals).filter(([id]) => acc.has(id)); };
 function licList(uid = S.uid) {
-  const p = S.profiles[uid] || {};
-  return [...Object.entries(p.licenses || {}).filter(([, l]) => l).map(([k, l]) => ({ k, mid: k.split('__')[0], ...l, ok: !l.until || l.until > now() })),
-    ...(p.activated || []).map(mid => ({ k: 'old:' + mid, mid, type: 'eleve', until: null, ok: true, legacy: true }))].filter(l => S.manuals[l.mid]);
+  return Object.entries(S.lic[uid] || {}).map(([k, l]) => ({ k, mid: l.manualId, ...l, ok: !l.until || l.until > now() })).filter(l => S.manuals[l.mid]);
 }
 
 view('profil', main => {
   const p = me(), r = baseRole();
-  const links = Object.keys(S.profiles).filter(u => u !== S.uid && ((p.linked || []).includes(u) || (S.profiles[u].linked || []).includes(S.uid)));
+  const links = p.linked || [];
   const schools = Object.entries(S.schools);
   main.innerHTML = `<div class="hd"><h1>Mon profil</h1></div>
   <div class="g2">
@@ -610,15 +799,14 @@ view('profil', main => {
     <div class="row" style="margin-top:14px"><button class="btn p">Enregistrer</button></div></form>
     <p class="sm mut">Rôle : <b>${esc({ admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', attente: 'En attente' }[r] || r)}</b>${p.requestedRole === 'prof' && r === 'eleve' ? ' · demande de rôle professeur envoyée' : ''}</p>
     ${r === 'eleve' && p.requestedRole !== 'prof' ? `<button class="btn" id="pf-rq">Demander le rôle professeur</button>` : ''}
-    ${r === 'prof' && !S.canEdit ? `<div class="note">Pour créer des classes et des devoirs, le propriétaire de la page doit vous partager Abaque avec le niveau <b>Éditeur</b>. Votre rôle professeur est validé, mais votre niveau de partage actuel ne permet que la lecture.</div>` : ''}
    </div>
    <div class="sheet stack"><h2>Écoles</h2>
     <p class="sm mut">Associez plusieurs établissements, puis basculez de l'un à l'autre dans la barre du haut.</p>
     ${schools.map(([id, s]) => `<label class="choice"><input type="checkbox" data-sch="${esc(id)}" ${(p.schoolIds || []).includes(id) ? 'checked' : ''}> ${esc(s.name)} ${id === curSchool() ? '<span class="pill">active</span>' : ''}</label>`).join('') || '<p class="mut">Aucune école.</p>'}
    </div>
    <div class="sheet stack"><h2>Comptes liés</h2>
-    <p class="sm mut">Associez un autre compte Abaque (par exemple celui d'une autre école) pour retrouver aussi ses manuels dans votre bibliothèque.</p>
-    ${links.length ? links.map(u => `<div class="row">${avatar(u)}<b>${esc(nameOf(u))}</b><div class="sp"></div>${(p.linked || []).includes(u) ? `<button class="btn s r" data-unlink="${esc(u)}">Retirer</button>` : '<span class="pill n">lié par l\'autre compte</span>'}</div>`).join('') : '<p class="mut">Aucun compte lié.</p>'}
+    <p class="sm mut">Notez ici vos autres comptes Abaque (par exemple celui d'une autre école) pour les retrouver. Les licences restent propres à chaque compte.</p>
+    ${links.length ? links.map(u => `<div class="row"><b>${esc((p.linkedNames || {})[u] || 'Compte lié')}</b><div class="sp"></div><button class="btn s r" data-unlink="${esc(u)}">Retirer</button></div>`).join('') : '<p class="mut">Aucun compte lié.</p>'}
     <div class="row"><button class="btn" id="lk-gen">Générer un code de liaison</button><button class="btn" id="lk-use">Saisir un code de liaison</button></div>
    </div>
    <div class="sheet stack"><h2>Mes licences</h2>
@@ -628,7 +816,13 @@ view('profil', main => {
     <p>${(p.classIds || []).map(c => S.classes[c] ? `<span class="pill">${esc(S.classes[c].name)}</span> ` : '').join('') || '<span class="mut">Aucune classe.</span>'}</p>
     <div class="row"><button class="btn" id="pf-join">Rejoindre une classe</button><button class="btn" id="pf-act">Code d'activation</button><button class="btn" id="pf-ss">Smartschool</button></div>
    </div>
+   <div class="sheet stack"><h2>Mon compte</h2>
+    <p class="sm">Adresse e-mail : <b>${esc((window.abaqueAuth && window.abaqueAuth.email()) || '')}</b></p>
+    <p class="sm mut">La suppression efface votre profil, votre travail, vos notes, vos annotations et vos licences, puis votre compte de connexion. Elle est définitive.</p>
+    <div class="row"><a class="btn" href="confidentialite.html" target="_blank" rel="noopener">Confidentialité</a><button class="btn r" id="pf-del">Supprimer mon compte</button></div>
+   </div>
   </div>`;
+  $('#pf-del').onclick = deleteMyAccount;
   $('#pf').onsubmit = e => { e.preventDefault(); W('profiles/' + S.uid, { first: $('#pf-f').value.trim(), last: $('#pf-l').value.trim(), color: $('#pf-c').value }, 'update').then(ok => ok && toast('Profil enregistré')); };
   const rq = $('#pf-rq'); rq && (rq.onclick = () => W('profiles/' + S.uid, { requestedRole: 'prof', requestedAt: now() }, 'update').then(ok => ok && toast("Demande envoyée à l'administrateur")));
   $$('[data-sch]').forEach(c => c.onchange = () => {
@@ -638,18 +832,36 @@ view('profil', main => {
   $$('[data-unlink]').forEach(b => b.onclick = () => W('profiles/' + S.uid, { linked: (p.linked || []).filter(x => x !== b.dataset.unlink) }, 'update'));
   $('#lk-gen').onclick = async () => {
     const code = mkCode(10);
-    if (await W('links/' + S.uid, { hash: await sha(code), expires: now() + DAY })) modal('Code de liaison', `<p>Saisissez ce code dans l'autre compte (valable 24 heures) :</p><p class="code">${esc(code)}</p>`);
+    if (await W('linkcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code de liaison', `<p>Saisissez ce code dans l'autre compte (valable 24 heures) :</p><p class="code">${esc(code)}</p>`);
   };
   $('#lk-use').onclick = () => promptBox('Lier un compte', 'Code de liaison', async v => {
-    let q; try { q = await S.db.collection('links').where('hash', '==', await sha(v)).limit(1).get(); } catch (e) { return toast(errMsg(e), 'err'); }
-    const d = q.docs[0]; if (!d || d.data().expires < now()) return toast('Code inconnu ou expiré.', 'err');
-    if (d.id === S.uid) return toast("C'est le code de ce compte-ci.", 'err');
-    if (await W('profiles/' + S.uid, { linked: [...new Set([...(p.linked || []), d.id])] }, 'update')) toast('Comptes liés');
+    const d = await S.db.doc('linkcodes/' + await sha(v)).get();
+    if (!d.exists || d.data().expires < now()) return toast('Code inconnu ou expiré.', 'err');
+    const x = d.data(); if (x.uid === S.uid) return toast("C'est le code de ce compte-ci.", 'err');
+    if (await W('profiles/' + S.uid, { linked: [...new Set([...(p.linked || []), x.uid])], linkedNames: { [x.uid]: String(x.name || '').slice(0, 160) } }, 'update')) toast('Comptes liés');
   });
   $('#pf-join').onclick = () => promptBox('Rejoindre une classe', 'Code de classe', joinClass);
   $('#pf-act').onclick = $('#pf-act2').onclick = () => promptBox("Activer une licence", "Code d'activation", activateCode);
   $('#pf-ss').onclick = smartschoolInfo;
 });
+
+// ---------- Suppression complète du compte par l'utilisateur ----------
+async function deleteMyAccount() {
+  if (!(await ask('Supprimer mon compte', "Votre profil, votre travail, vos résultats, vos notes, vos annotations et vos licences seront effacés, puis votre compte de connexion. C'est définitif.", 'Supprimer définitivement', true))) return;
+  const uid = S.uid, del = async ref => { try { await ref.delete(); } catch (e) { console.warn(e); } };
+  toast('Suppression en cours…');
+  try {
+    for (const d of (await S.db.collection('data/users/' + uid).get()).docs) await del(S.db.doc('data/users/' + uid + '/' + d.id));
+    for (const c of ['attempts', 'grants', 'licenses']) for (const d of (await S.db.collection(c).where('uid', '==', uid).get()).docs) await del(S.db.doc(c + '/' + d.id));
+    await del(S.db.doc('work/' + uid));
+    if (S.staff[uid]) await del(S.db.doc('staff/' + uid));
+    await del(S.db.doc('profiles/' + uid));
+    await window.abaqueAuth.deleteAccount();
+  } catch (e) {
+    if (e && e.code === 'reauth') { await ask('Reconnexion nécessaire', e.message + ' Vos données Abaque sont déjà effacées ; il reste à supprimer le compte de connexion.', 'Se déconnecter'); return window.abaqueAuth.signOut(); }
+    toast('Suppression incomplète : ' + (e.message || e.code), 'err');
+  }
+}
 
 // ============================================================
 // Exercices (affichage, passage, correction)
@@ -730,6 +942,7 @@ view('faire', main => {
     $('#rq').onclick = () => { S.run = null; history.back(); };
     const ok = $('#rok'); ok && (ok.onclick = async () => {
       const g = S.draft['run:' + ad.cur]; if (g === undefined || g === '') return toast('Réponds avant de valider.');
+      ok.disabled = true; await revealAnswers([ad.cur], { [ad.cur]: g });
       const res = checkAnswer(S.exercises[ad.cur], g); R.results[ad.cur] = res; R.answers[ad.cur] = g;
       ad.hist.push({ id: ad.cur, ok: res, lv: ad.level }); ad.seen.push(ad.cur);
       ad.level = Math.max(1, Math.min(3, ad.level + (res ? 1 : -1)));
@@ -748,13 +961,15 @@ view('faire', main => {
   <div class="sheet margin" style="max-width:820px">
     ${t && t.due ? `<p class="sm mut">À rendre pour le ${esc(fmtDT(t.due))}</p>` : ''}
     ${t && t.kind === 'eval' && !R.done ? `<div class="note">Évaluation : une seule tentative. Vérifie tes réponses avant d'envoyer.</div>` : ''}
-    ${R.done ? `<h2>Score : ${score} / ${ids.length} (${pct(score, ids.length)} %)</h2>${t && t.kind === 'eval' && !t.showCorrection ? '<p class="mut">Ton professeur partagera la correction plus tard.</p>' : ''}` : ''}
+    ${R.done ? (t && t.kind === 'eval' && !t.showCorrection ? '<h2>Réponses envoyées</h2><p class="mut">Ton professeur partagera la correction plus tard.</p>' : `<h2>Score : ${score} / ${ids.length} (${pct(score, ids.length)} %)</h2>`) : ''}
     ${ids.map((id, i) => exHTML(id, 'run:' + id, { num: i + 1, result: R.done && (t?.kind !== 'eval' || t.showCorrection) ? R.results[id] : undefined, disabled: locked, showAnswer: showAns, check: R.instant && !R.done })).join('') || '<div class="empty">Aucun exercice dans cette série.</div>'}
     <div class="row" style="margin-top:16px">${!R.done && ids.length ? `<button class="btn p" id="rsend">${t ? 'Envoyer mes réponses' : 'Corriger'}</button>` : `<button class="btn p" id="rend">Terminer</button>`}</div>
   </div>`;
   $('#rq').onclick = () => { S.run = null; history.back(); };
-  $$('[data-check]').forEach(b => b.onclick = () => {
-    const id = b.dataset.check, ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
+  $$('[data-check]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.check; if (S.draft[b.dataset.key] === undefined || S.draft[b.dataset.key] === '') return toast('Réponds avant de vérifier.');
+    await revealAnswers([id], { [id]: S.draft[b.dataset.key] });
+    const ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
     const box = b.closest('.ex'); box.classList.toggle('ok', ok); box.classList.toggle('ko', !ok);
     let fb = box.querySelector('.fb.live'); if (!fb) { fb = document.createElement('div'); fb.className = 'fb live'; box.appendChild(fb); }
     fb.textContent = ok ? 'Juste !' : 'Pas encore : réessaie.';
@@ -762,7 +977,11 @@ view('faire', main => {
   const sd = $('#rsend'); sd && (sd.onclick = async () => {
     const empty = ids.filter(id => S.draft['run:' + id] === undefined || S.draft['run:' + id] === '').length;
     if (empty && !(await ask('Réponses manquantes', `${empty} question(s) sans réponse. Envoyer quand même ?`, 'Envoyer'))) return;
-    ids.forEach(id => { R.answers[id] = S.draft['run:' + id] ?? ''; R.results[id] = checkAnswer(S.exercises[id], R.answers[id]); });
+    sd.disabled = true;
+    ids.forEach(id => { R.answers[id] = S.draft['run:' + id] ?? ''; });
+    // évaluation sans correction visible : les réponses restent fermées, le professeur corrige
+    R.pending = !!(t && t.kind === 'eval' && !t.showCorrection);
+    if (!R.pending) { await revealAnswers(ids, R.answers); ids.forEach(id => { R.results[id] = checkAnswer(S.exercises[id], R.answers[id]); }); }
     await finishRun(); render();
   });
   const en = $('#rend'); en && (en.onclick = () => { S.run = null; setView(t ? 'devoirs' : 'entrainement'); });
@@ -771,10 +990,12 @@ async function finishRun() {
   const R = S.run; R.done = true;
   const ids = R.adaptive ? R.ad.hist.map(h => h.id) : R.ids;
   const items = ids.map(id => ({ id, ok: !!R.results[id] }));
-  await savePractice(items);
+  if (!R.pending) await savePractice(items);
   if (R.taskId) {
     const t = S.tasks[R.taskId] || {};
-    const res = { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
+    const res = R.pending
+      ? { score: null, max: items.length, at: now(), kind: t.kind || '', pending: true, items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? '') }])) }
+      : { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
     if (R.adaptive) res.levels = R.ad.hist.map(h => h.lv);
     const ok = await upsert('work/' + S.uid, { results: { [R.taskId]: res } }, !!S.work[S.uid]);
     if (ok) toast('Réponses envoyées à ton professeur');
@@ -799,11 +1020,19 @@ function visibleResources(cat) {
 }
 function openResource(id) {
   const r = S.resources[id]; if (!r) return;
-  const u = safeUrl(r.url), blob = r.assetId ? '/_blob/' + encodeURIComponent(r.assetId) : '';
+  const u = safeUrl(r.url), blob = r.assetId ? 'about:blank' : '';
   const ct = r.contentType || '';
+  // les fichiers sont lus depuis la base (morceaux), puis affichés
+  if (r.assetId && S.assets) setTimeout(async () => {
+    try {
+      const url = await S.assets.url(r.assetId), box = $('#ov .mb'); if (!box) return;
+      box.querySelectorAll('[data-blob]').forEach(el => { if (el.tagName === 'A') el.href = url; else el.src = url; el.hidden = false; });
+      const w = box.querySelector('.blob-wait'); if (w) w.hidden = true;
+    } catch (e) { const w = $('#ov .blob-wait'); if (w) w.textContent = 'Fichier inaccessible : ' + (e.message || e.code); }
+  }, 0);
   modal(r.title || CAT[r.cat], `<p class="row"><span class="pill">${esc(CAT[r.cat] || r.cat)}</span>${r.manualId ? `<span class="pill n">${esc((S.manuals[r.manualId] || {}).title || '')} · ${esc(chTitle(r.manualId, r.chId))}</span>` : ''}</p>
     ${r.text ? `<div class="sheet margin" style="box-shadow:none">${md(r.text)}</div>` : ''}
-    ${blob ? (ct.startsWith('image/') ? `<img src="${blob}" alt="${esc(r.title)}" style="max-width:100%;border-radius:10px">` : ct.startsWith('video/') ? `<video src="${blob}" controls style="width:100%;border-radius:10px"></video>` : `<p><a class="btn" href="${blob}" target="_blank" rel="noopener">Ouvrir le fichier</a></p>`) : ''}
+    ${blob ? `<p class="mut sm blob-wait">Chargement du fichier…</p>` + (ct.startsWith('image/') ? `<img data-blob hidden alt="${esc(r.title)}" style="max-width:100%;border-radius:10px">` : ct.startsWith('video/') ? `<video data-blob hidden controls style="width:100%;border-radius:10px"></video>` : `<p><a class="btn" data-blob hidden target="_blank" rel="noopener">Ouvrir le fichier</a></p>`) : ''}
     ${u ? `<p><a class="btn p" href="${esc(u)}" target="_blank" rel="noopener">Ouvrir ${r.cat === 'video' ? 'la vidéo' : 'le lien'}</a></p><p class="sm mut" style="overflow-wrap:anywhere">${esc(u)}</p>` : ''}`, { wide: true });
 }
 const resList = list => list.length ? `<div class="grid">${list.map(r => `<div class="card click" data-res="${esc(r.id)}"><span class="pill ${r.cat === 'video' ? 'r' : ''}">${esc(CAT[r.cat] || r.cat)}</span><h3 style="margin-top:8px">${esc(r.title)}</h3><p class="sm mut" style="margin:0">${r.manualId ? esc(chTitle(r.manualId, r.chId)) : ''}</p></div>`).join('')}</div>` : '<div class="empty">Rien pour le moment.</div>';
@@ -849,14 +1078,15 @@ view('eleve:accueil', main => {
   $('#h-join').onclick = () => promptBox('Rejoindre une classe', 'Code de classe', joinClass);
   $('#h-act').onclick = () => promptBox('Débloquer un manuel', "Code d'activation", activateCode);
 });
-function launchTask(tid) {
+async function launchTask(tid) {
   const t = S.tasks[tid]; if (!t) return;
   const prev = (myWork().results || {})[tid];
-  if (t.kind === 'adaptatif' && prev) return modal(t.title, `<h2>Score : ${esc(prev.adjusted ?? prev.score)} / ${esc(prev.max)}</h2><p class="mut">Parcours adaptatif terminé le ${esc(fmtDT(prev.at))}.</p>${Object.entries(prev.items || {}).map(([id, it], i) => (S.draft['rv:' + id] = it.a, exHTML)(id, 'rv:' + id, { num: i + 1, result: it.ok, disabled: true, showAnswer: true })).join('')}`, { wide: true });
+  if (prev && (t.kind !== 'eval' || t.showCorrection)) await ensureAnswers(Object.keys(prev.items || {}));
+  if (t.kind === 'adaptatif' && prev) return modal(t.title, `<h2>Score : ${esc(prev.adjusted ?? prev.score ?? '…')} / ${esc(prev.max)}</h2><p class="mut">Parcours adaptatif terminé le ${esc(fmtDT(prev.at))}.</p>${Object.entries(prev.items || {}).map(([id, it], i) => (S.draft['rv:' + id] = it.a, exHTML)(id, 'rv:' + id, { num: i + 1, result: it.ok, disabled: true, showAnswer: true })).join('')}`, { wide: true });
   if (t.kind === 'adaptatif') return startRun({ taskId: tid, adaptive: true, manualId: t.manualId, chId: t.chId, n: t.n || 8, done: !!prev });
   const ids = taskExercises(t);
   startRun({ taskId: tid, ids, manualId: t.manualId, chId: t.chId, instant: t.kind !== 'eval' && t.instant });
-  if (prev) { ids.forEach(id => { const it = (prev.items || {})[id]; if (it) { S.draft['run:' + id] = it.a; S.run.answers[id] = it.a; S.run.results[id] = it.ok; } }); S.run.done = true; }
+  if (prev) { ids.forEach(id => { const it = (prev.items || {})[id]; if (it) { S.draft['run:' + id] = it.a; S.run.answers[id] = it.a; S.run.results[id] = it.ok !== undefined ? it.ok : (S.answers[id] ? checkAnswer(S.exercises[id], it.a) : undefined); } }); S.run.done = true; }
 }
 view('eleve:biblio', main => {
   const acc = accessibleManuals(), sch = curSchool();
@@ -874,7 +1104,7 @@ view('eleve:devoirs', main => {
   const w = myWork(), tasks = visibleTasks();
   const row = t => { const r = (w.results || {})[t.id]; const late = !r && t.due && t.due < now();
     return `<tr><td><b>${esc(t.title)}</b><div class="sm mut">${esc((S.classes[t.classId] || {}).name || '')}</div></td><td>${esc(KIND[t.kind] || '')}</td><td>${esc(t.due ? fmtDT(t.due) : '—')}</td>
-    <td>${r ? (t.kind === 'eval' && !t.showCorrection ? '<span class="pill g">Envoyé</span>' : `<span class="pill g">${pct(r.adjusted ?? r.score, r.max)} %</span>`) : late ? '<span class="pill r">En retard</span>' : '<span class="pill w">À faire</span>'}</td>
+    <td>${r ? ((t.kind === 'eval' && !t.showCorrection) || (r.adjusted ?? r.score) === null ? '<span class="pill g">Envoyé</span>' : `<span class="pill g">${pct(r.adjusted ?? r.score, r.max)} %</span>`) : late ? '<span class="pill r">En retard</span>' : '<span class="pill w">À faire</span>'}</td>
     <td><button class="btn s ${r ? '' : 'p'}" data-go="${esc(t.id)}">${r ? 'Revoir' : 'Commencer'}</button></td></tr>`; };
   main.innerHTML = `<div class="hd"><h1>Devoirs</h1></div>
   ${tasks.length ? `<div class="sheet"><table class="stack"><thead><tr><th>Tâche</th><th>Type</th><th>Échéance</th><th>Statut</th><th></th></tr></thead><tbody>${tasks.map(row).join('')}</tbody></table></div>` : '<div class="empty">Aucun devoir pour le moment.</div>'}`;
@@ -939,7 +1169,7 @@ view('eleve:memorylab', main => {
   <div class="sheet stack"><h2>Mes boîtes</h2><p class="sm mut">Boîte 1 : chaque jour · boîte 6 : tous les mois.</p>
    ${boxes.map((n, i) => `<div><div class="row sm"><span>Boîte ${i + 1}</span><div class="sp"></div><span class="mut">${n}</span></div><div class="bar"><i style="width:${pct(n, pool.length || 1)}%"></i></div></div>`).join('')}
    <p class="sm mut">${pool.length - boxes.reduce((a, b) => a + b, 0)} carte(s) jamais révisée(s).</p></div></div>`;
-  const fl = $('#fl'); fl && (fl.onclick = fl.onkeydown = e => { if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return; M.flip = !M.flip; render(); });
+  const fl = $('#fl'); fl && (fl.onclick = fl.onkeydown = async e => { if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return; if (!M.flip && cur && !cur.back) await revealAnswers([cur.id]); M.flip = !M.flip; render(); });
   const go = $('#m-go'); go && (go.onclick = () => { S.mem = { list: due.sort(() => Math.random() - .5).slice(0, 20).map(c => c.id), i: 0, flip: false }; render(); });
   const mm = $('#mm'); mm && (mm.onchange = () => { S.draft.memM = mm.value; render(); });
   const mq = $('#mq'); mq && (mq.onchange = () => W(privPath('prefs'), { ...(S.priv.prefs || {}), memQ: mq.checked }));
@@ -956,7 +1186,7 @@ view('eleve:memorylab', main => {
 view('eleve:remediation', main => {
   const w = myWork(), weak = new Map();
   Object.entries(w.practice || {}).forEach(([k, v]) => { if (v.n >= 3 && v.ok / v.n < .6) weak.set(k, { why: `Entraînement : ${v.ok}/${v.n}` }); });
-  Object.entries(w.results || {}).forEach(([tid, r]) => { const t = S.tasks[tid]; if (t && t.manualId && t.chId && r.max && (r.adjusted ?? r.score) / r.max < .6) weak.set(chapKey(t.manualId, t.chId), { why: `${t.title} : ${pct(r.adjusted ?? r.score, r.max)} %` }); });
+  Object.entries(w.results || {}).forEach(([tid, r]) => { const t = S.tasks[tid]; if (t && t.manualId && t.chId && r.max && (r.adjusted ?? r.score) !== null && (r.adjusted ?? r.score) / r.max < .6) weak.set(chapKey(t.manualId, t.chId), { why: `${t.title} : ${pct(r.adjusted ?? r.score, r.max)} %` }); });
   const rtasks = visibleTasks().filter(t => t.kind === 'remediation');
   const rres = visibleResources('remediation');
   main.innerHTML = `<div class="hd"><div><h1>Remédiation</h1><p class="mut" style="margin:0">Les notions à retravailler, d'après tes exercices et tes devoirs.</p></div></div>
@@ -973,7 +1203,7 @@ view('eleve:videos', main => { main.innerHTML = `<div class="hd"><h1>Vidéos pé
 view('eleve:resultats', main => {
   const w = myWork(), rows = Object.entries(w.results || {}).filter(([tid]) => S.tasks[tid]).sort((a, b) => b[1].at - a[1].at);
   main.innerHTML = `<div class="hd"><h1>Mes résultats</h1></div>
-  ${rows.length ? `<div class="sheet"><table class="stack"><thead><tr><th>Tâche</th><th>Type</th><th>Date</th><th class="n">Score</th><th></th></tr></thead><tbody>${rows.map(([tid, r]) => { const t = S.tasks[tid]; const hide = t.kind === 'eval' && !t.showCorrection;
+  ${rows.length ? `<div class="sheet"><table class="stack"><thead><tr><th>Tâche</th><th>Type</th><th>Date</th><th class="n">Score</th><th></th></tr></thead><tbody>${rows.map(([tid, r]) => { const t = S.tasks[tid]; const hide = (t.kind === 'eval' && !t.showCorrection) || (r.adjusted ?? r.score) === null;
     return `<tr><td><b>${esc(t.title)}</b></td><td>${esc(KIND[t.kind] || '')}</td><td>${esc(fmtD(r.at))}</td><td class="n">${hide ? '<span class="mut">en attente</span>' : `${esc(r.adjusted ?? r.score)} / ${esc(r.max)}${r.adjusted !== undefined ? ' <span class="pill n">corrigé</span>' : ''}`}</td><td><button class="btn s" data-go="${esc(tid)}">Détail</button></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Aucun résultat pour le moment.</div>'}`;
   $$('[data-go]').forEach(b => b.onclick = () => launchTask(b.dataset.go));
 });
@@ -999,6 +1229,7 @@ view('eleve:messages', main => {
 async function getChap(mid, cid) {
   const m = S.manuals[mid] || {}, k = mid + '.' + cid, v = m.updatedAt || 0;
   const c = S.chapCache[k]; if (c && c.v === v) return c.d;
+  await ensureGrant(mid);
   try { const s = await S.db.doc('chap/' + k).get(); const d = s.exists ? s.data() : { pages: [] }; S.chapCache[k] = { v, d }; return d; }
   catch (e) { toast(errMsg(e), 'err'); return { pages: [] }; }
 }
@@ -1011,7 +1242,8 @@ async function loadPdf(assetId) {
     await loadScript(PDFJS + 'pdf.min.js');
     await loadScript(PDFJS + 'pdf.worker.min.js'); // exécution sans worker séparé (bac à sable)
     const lib = window.pdfjsLib; lib.GlobalWorkerOptions.workerSrc = PDFJS + 'pdf.worker.min.js';
-    const data = await (await fetch('/_blob/' + encodeURIComponent(assetId))).arrayBuffer();
+    if (!S.assets) throw new Error('Fichiers indisponibles');
+    const data = await (await S.assets.blob(assetId)).arrayBuffer();
     return lib.getDocument({ data, disableWorker: true, isEvalSupported: false }).promise;
   })().catch(e => { delete pdfDocs[assetId]; throw e; });
   return pdfDocs[assetId];
@@ -1032,6 +1264,17 @@ function chapterOrder(mid) {
     list = list.filter(c => !hid.includes(mid + '|' + c.id));
   }
   return list;
+}
+// partage des réponses d'un chapitre avec une classe : réponses des exercices + PDF corrigé
+async function shareChapterAnswers(cid, mid, chId, on) {
+  const ids = Object.entries(S.exbase).filter(([, e]) => e.manualId === mid && e.chId === chId && e.type !== 'carte').map(([id]) => id);
+  for (const id of ids) await W('answers/' + id, { shared: on ? S.db.arrayUnion(cid) : S.db.arrayRemove(cid) }, 'update');
+  const m = S.manuals[mid] || {};
+  if (m.answerAssetId && S.assets) {
+    const c = S.classes[cid] || {}, sa = { ...(c.showAnswers || {}), [chapKey(mid, chId)]: on };
+    const any = Object.entries(sa).some(([k, v]) => v && k.startsWith(mid + '|'));
+    await S.assets.setShared(m.answerAssetId, cid, any);
+  }
 }
 function answersShared(mid, cid) { return (me().classIds || []).some(c => ((S.classes[c] || {}).showAnswers || {})[chapKey(mid, cid)]); }
 const annKey = mid => 'ann.' + mid;
@@ -1099,6 +1342,7 @@ view('lecture', main => {
     const ch = (m.chapters || [])[R.ci]; const k = chapKey(R.mid, ch.id);
     const cur = (S.classes[cid].showAnswers || {})[k];
     if (await W('classes/' + cid, { showAnswers: { [k]: !cur } }, 'update')) {
+      await shareChapterAnswers(cid, R.mid, ch.id, !cur);
       toast(cur ? 'Réponses masquées pour la classe' : 'Réponses visibles pour la classe');
       if (!cur) W('msgs/' + nid(), { classId: cid, from: S.uid, at: now(), kind: 'corrige', text: `Les réponses du chapitre « ${ch.title} » (${m.title}) sont maintenant visibles dans le manuel.`, mid: R.mid });
     }
@@ -1176,8 +1420,10 @@ async function drawPane(el, mid, ci, pi, primary) {
     const P = chap.pages[pi]; const showA = (primary && R.answers) || (mode() === 'eleve' && answersShared(mid, ch.id));
     pg.innerHTML = `<h2 class="pt">${esc(P.title)}</h2>` + (P.blocks || []).map(b => b.t === 'p' ? md(b.s) : exHTML(mid + '-' + ch.id + '-' + b.n, 'rd:' + mid + '-' + ch.id + '-' + b.n, { check: true, showAnswer: showA })).join('');
     R['txt:' + pk] = [P.title, ...(P.blocks || []).map(b => b.t === 'p' ? b.s.replace(/[*#!_]/g, '') : ((S.exercises[mid + '-' + ch.id + '-' + b.n] || {}).q || ''))].join('\n');
-    $$('[data-check]', pg).forEach(b => b.onclick = () => {
-      const id = b.dataset.check, ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
+    $$('[data-check]', pg).forEach(b => b.onclick = async () => {
+      const id = b.dataset.check; if (S.draft[b.dataset.key] === undefined || S.draft[b.dataset.key] === '') return toast('Réponds avant de vérifier.');
+      await revealAnswers([id], { [id]: S.draft[b.dataset.key] });
+      const ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
       const box = b.closest('.ex'); box.classList.toggle('ok', ok); box.classList.toggle('ko', !ok);
       let fb = box.querySelector('.fb.live'); if (!fb) { fb = document.createElement('div'); fb.className = 'fb live'; box.appendChild(fb); }
       fb.textContent = ok ? 'Juste !' : 'Pas encore : réessaie.';
@@ -1439,6 +1685,18 @@ function taskStats(t, tid) {
   const avg = done.length ? Math.round(done.reduce((a, u) => { const r = resultOf(u, tid); return a + pct(scoreOf(r), r.max); }, 0) / done.length) : null;
   return { mem, done, avg };
 }
+// évaluations envoyées sans correction visible : le professeur (qui a les réponses) calcule le score
+const graded = new Set();
+function gradePending() {
+  Object.entries(S.work).forEach(([u, w]) => Object.entries(w.results || {}).forEach(([tid, r]) => {
+    if (!r || r.score !== null || graded.has(u + tid)) return;
+    const t = S.tasks[tid]; if (!t || !myClasses().some(c => c.id === t.classId)) return;
+    const ids = Object.keys(r.items || {}); if (!ids.every(id => S.answers[id])) return;
+    graded.add(u + tid);
+    const items = Object.fromEntries(ids.map(id => [id, { a: r.items[id].a, ok: checkAnswer(S.exercises[id], r.items[id].a) }]));
+    W('work/' + u, { results: { [tid]: { score: Object.values(items).filter(x => x.ok).length, items, pending: false } } }, 'update');
+  }));
+}
 function cellColor(p) { return p === null ? 'var(--paper2)' : p >= 80 ? 'var(--ok2)' : p >= 60 ? 'var(--blue2)' : p >= 40 ? 'var(--warn2)' : 'var(--red2)'; }
 
 view('prof:accueil', main => {
@@ -1476,7 +1734,7 @@ function classesView(main, admin) {
   $('#c-new').onclick = () => classForm();
   $('#c-csv').onclick = csvClassImport;
   if (!c) return;
-  $('#c-regen').onclick = async () => { if (await ask('Nouveau code', "L'ancien code ne fonctionnera plus. Les élèves déjà inscrits restent dans la classe.", 'Changer le code')) W('classes/' + c.id, { code: mkCode(6) }, 'update'); };
+  $('#c-regen').onclick = async () => { if (await ask('Nouveau code', "L'ancien code ne fonctionnera plus. Les élèves déjà inscrits restent dans la classe.", 'Changer le code')) newClassCode(c.id); };
   $('#c-share').onclick = () => shareBox(`Rejoins la classe « ${c.name} » sur Abaque avec le code ${c.code}`);
   const box = $('#ctab');
   if (tab === 'eleves') {
@@ -1487,8 +1745,8 @@ function classesView(main, admin) {
       <td><div class="row"><button class="btn s" data-st="${esc(u)}">Suivi</button><button class="btn s" data-rw="${esc(u)}">★ Récompenser</button><button class="btn s" data-mv="${esc(u)}">Déplacer</button><button class="btn s r" data-rm="${esc(u)}">Retirer</button></div></td></tr>`; }).join('')}</tbody></table></div>`
       : `<div class="empty">Aucun élève. Donnez-leur le code <b>${esc(c.code)}</b> : ils le saisissent à la création de leur compte ou dans leur profil.</div>`;
     $$('[data-lv]', box).forEach(s => s.onchange = () => W('classes/' + c.id, { levelOf: { [s.dataset.lv]: +s.value } }, 'update'));
-    $$('[data-rm]', box).forEach(b => b.onclick = async () => { const u = b.dataset.rm; if (await ask('Retirer de la classe', nameOf(u) + ' ne verra plus les devoirs de cette classe.', 'Retirer', true)) W('profiles/' + u, { classIds: studentClassIds(u).filter(x => x !== c.id) }, 'update'); });
-    $$('[data-mv]', box).forEach(b => b.onclick = () => { const u = b.dataset.mv; pickClass('Déplacer ' + nameOf(u) + ' vers…', to => W('profiles/' + u, { classIds: [...new Set([...studentClassIds(u).filter(x => x !== c.id), to])] }, 'update').then(ok => ok && toast('Élève déplacé'))); });
+    $$('[data-rm]', box).forEach(b => b.onclick = async () => { const u = b.dataset.rm; if (await ask('Retirer de la classe', nameOf(u) + ' ne verra plus les devoirs de cette classe.', 'Retirer', true)) setStudentClasses(u, studentClassIds(u).filter(x => x !== c.id)); });
+    $$('[data-mv]', box).forEach(b => b.onclick = () => { const u = b.dataset.mv; pickClass('Déplacer ' + nameOf(u) + ' vers…', to => setStudentClasses(u, [...new Set([...studentClassIds(u).filter(x => x !== c.id), to])]).then(ok => ok && toast('Élève déplacé'))); });
     $$('[data-rw]', box).forEach(b => b.onclick = () => rewardForm(b.dataset.rw));
     $$('[data-st]', box).forEach(b => b.onclick = () => studentDetail(b.dataset.st));
   } else if (tab === 'manuels') {
@@ -1498,20 +1756,20 @@ function classesView(main, admin) {
      ${ids.filter(mid => S.manuals[mid]).map(mid => { const m = S.manuals[mid]; const ord = (c.chapterOrder || {})[mid] || m.chapters.map(x => x.id); const chs = [...m.chapters].sort((a, b) => { const x = ord.indexOf(a.id), y = ord.indexOf(b.id); return (x < 0 ? 999 : x) - (y < 0 ? 999 : y); });
        return `<h3 style="margin-top:18px">${esc(m.title)}</h3><table><tbody>${chs.map((ch, i) => { const k = chapKey(mid, ch.id), hid = (c.hiddenCh || []).includes(k);
          return `<tr><td style="width:40px" class="mut">${i + 1}</td><td><b style="${hid ? 'opacity:.5;text-decoration:line-through' : ''}">${esc(ch.title)}</b></td><td><div class="row"><button class="btn s" data-up="${esc(mid)}|${esc(ch.id)}" ${i ? '' : 'disabled'} aria-label="Monter">↑</button><button class="btn s" data-dn="${esc(mid)}|${esc(ch.id)}" ${i < chs.length - 1 ? '' : 'disabled'} aria-label="Descendre">↓</button><button class="btn s" data-hc="${esc(k)}">${hid ? 'Afficher' : 'Masquer'}</button><button class="btn s ${(c.showAnswers || {})[k] ? 'on' : ''}" data-sa="${esc(k)}">${(c.showAnswers || {})[k] ? 'Réponses visibles' : 'Montrer les réponses'}</button></div></td></tr>`; }).join('')}</tbody></table>`; }).join('')}`;
-    $$('[data-mm]', box).forEach(x => x.onchange = () => { const s = new Set(c.manualIds || []); x.checked ? s.add(x.dataset.mm) : s.delete(x.dataset.mm); W('classes/' + c.id, { manualIds: [...s] }, 'update'); });
+    $$('[data-mm]', box).forEach(x => x.onchange = () => { const s = new Set(c.manualIds || []); x.checked ? s.add(x.dataset.mm) : s.delete(x.dataset.mm); W('classes/' + c.id, { manualIds: [...s], lastManual: x.dataset.mm }, 'update'); });
     const move = (mid, cid, d) => { const m = S.manuals[mid]; let ord = [...((c.chapterOrder || {})[mid] || [])]; m.chapters.forEach(x => { if (!ord.includes(x.id)) ord.push(x.id); }); ord = ord.filter(id => m.chapters.some(x => x.id === id)); const i = ord.indexOf(cid), j = i + d; if (j < 0 || j >= ord.length) return; [ord[i], ord[j]] = [ord[j], ord[i]]; W('classes/' + c.id, { chapterOrder: { [mid]: ord } }, 'update'); };
     $$('[data-up]', box).forEach(b => b.onclick = () => { const [mid, cid] = b.dataset.up.split('|'); move(mid, cid, -1); });
     $$('[data-dn]', box).forEach(b => b.onclick = () => { const [mid, cid] = b.dataset.dn.split('|'); move(mid, cid, 1); });
     $$('[data-hc]', box).forEach(b => b.onclick = () => { const s = new Set(c.hiddenCh || []); s.has(b.dataset.hc) ? s.delete(b.dataset.hc) : s.add(b.dataset.hc); W('classes/' + c.id, { hiddenCh: [...s] }, 'update'); });
-    $$('[data-sa]', box).forEach(b => b.onclick = () => W('classes/' + c.id, { showAnswers: { [b.dataset.sa]: !(c.showAnswers || {})[b.dataset.sa] } }, 'update'));
+    $$('[data-sa]', box).forEach(b => b.onclick = async () => { const k = b.dataset.sa, on = !(c.showAnswers || {})[k], [mid, chId] = k.split('|'); if (await W('classes/' + c.id, { showAnswers: { [k]: on } }, 'update')) await shareChapterAnswers(c.id, mid, chId, on); });
   } else {
     box.innerHTML = `<form id="cp" class="stack" style="max-width:520px"><div><label for="cp-n">Nom de la classe</label><input id="cp-n" value="${esc(c.name)}"></div>
       <label class="choice"><input type="checkbox" id="cp-f" ${c.free !== false ? 'checked' : ''}> Autoriser l'entraînement libre (les élèves s'exercent en autonomie)</label>
       ${admin ? `<div><label for="cp-t">Professeur titulaire</label><select id="cp-t">${Object.keys(S.profiles).filter(u => ['prof', 'admin'].includes(baseRole(u))).map(u => `<option value="${esc(u)}" ${u === c.teacherUid ? 'selected' : ''}>${esc(nameOf(u))}</option>`).join('')}</select></div>` : ''}
       <div><label>Co-titulaires</label>${Object.keys(S.profiles).filter(u => u !== c.teacherUid && ['prof', 'admin'].includes(baseRole(u))).map(u => `<label class="choice"><input type="checkbox" data-co="${esc(u)}" ${(c.coTeachers || []).includes(u) ? 'checked' : ''}> ${esc(nameOf(u))}</label>`).join('') || '<p class="sm mut">Aucun autre professeur.</p>'}</div>
       <div class="row"><button class="btn p">Enregistrer</button><button type="button" class="btn r" id="cp-del">Supprimer la classe</button></div></form>`;
-    $('#cp').onsubmit = e => { e.preventDefault(); const patch = { name: $('#cp-n').value.trim() || c.name, free: $('#cp-f').checked, coTeachers: $$('[data-co]:checked').map(x => x.dataset.co) }; if ($('#cp-t')) patch.teacherUid = $('#cp-t').value; W('classes/' + c.id, patch, 'update').then(ok => ok && toast('Classe enregistrée')); };
-    $('#cp-del').onclick = async () => { if (!await ask('Supprimer la classe', `La classe « ${c.name} » sera supprimée. Les comptes des élèves restent, mais ils ne seront plus liés à cette classe.`, 'Supprimer', true)) return; for (const u of membersOf(c.id)) await W('profiles/' + u, { classIds: studentClassIds(u).filter(x => x !== c.id) }, 'update'); await W('classes/' + c.id, null, 'delete'); S.draft.cls = null; };
+    $('#cp').onsubmit = e => { e.preventDefault(); const patch = { name: $('#cp-n').value.trim() || c.name, free: $('#cp-f').checked, coTeachers: $$('[data-co]:checked').map(x => x.dataset.co) }; if ($('#cp-t')) patch.teacherUid = $('#cp-t').value; W('classes/' + c.id, patch, 'update').then(async ok => { if (!ok) return; S.classes[c.id] = { ...S.classes[c.id], ...patch }; await syncClassTeachers(c.id); toast('Classe enregistrée'); }); };
+    $('#cp-del').onclick = async () => { if (!await ask('Supprimer la classe', `La classe « ${c.name} » sera supprimée. Les comptes des élèves restent, mais ils ne seront plus liés à cette classe.`, 'Supprimer', true)) return; for (const u of membersOf(c.id)) await setStudentClasses(u, studentClassIds(u).filter(x => x !== c.id)); if (c.code) await W('classcodes/' + c.code, null, 'delete'); await W('classes/' + c.id, null, 'delete'); S.draft.cls = null; };
   }
 }
 function classForm() {
@@ -1521,8 +1779,9 @@ function classForm() {
     <div><label>Manuels de la classe</label>${staffManuals().map(([id, m]) => `<label class="choice"><input type="checkbox" data-cm="${esc(id)}"> ${esc(m.title)}</label>`).join('') || '<p class="sm mut">Aucun manuel pour l\'instant.</p>'}</div>
     <button class="btn p">Créer</button></form>`);
   b.querySelector('form').onsubmit = async e => {
-    e.preventDefault(); const id = nid();
-    if (await W('classes/' + id, { name: $('#cf-n', b).value.trim(), schoolId: $('#cf-s', b).value, teacherUid: S.uid, coTeachers: [], code: mkCode(6), manualIds: $$('[data-cm]:checked', b).map(x => x.dataset.cm), free: true, createdAt: now() })) { closeModal(); S.draft.cls = id; toast('Classe créée'); }
+    e.preventDefault();
+    const id = await createClass({ name: $('#cf-n', b).value.trim(), schoolId: $('#cf-s', b).value, teacherUid: S.uid, coTeachers: [], manualIds: $$('[data-cm]:checked', b).map(x => x.dataset.cm), free: true, createdAt: now() });
+    if (id) { closeModal(); S.draft.cls = id; toast('Classe créée'); }
   };
 }
 function csvClassImport() {
@@ -1535,7 +1794,7 @@ function csvClassImport() {
     const exist = new Set(myClasses().map(c => c.name.toLowerCase()));
     const names = [...new Set(rows.slice(start).map(r => (r[ci] || '').trim()).filter(Boolean))].filter(n => !exist.has(n.toLowerCase()));
     $('#csvp', b).innerHTML = names.length ? `<p>${names.length} classe(s) à créer : ${names.map(n => `<span class="pill">${esc(n)}</span>`).join(' ')}</p><button class="btn p" id="csvgo">Créer ces classes</button>` : '<p class="mut">Aucune nouvelle classe trouvée dans ce fichier.</p>';
-    const go = $('#csvgo', b); go && (go.onclick = async () => { for (const n of names) await W('classes/' + nid(), { name: n, schoolId: curSchool(), teacherUid: S.uid, coTeachers: [], code: mkCode(6), manualIds: [], free: true, createdAt: now(), source: 'csv' }); closeModal(); toast(names.length + ' classe(s) créée(s)'); });
+    const go = $('#csvgo', b); go && (go.onclick = async () => { for (const n of names) await createClass({ name: n, schoolId: curSchool(), teacherUid: S.uid, coTeachers: [], manualIds: [], free: true, createdAt: now(), source: 'csv' }); closeModal(); toast(names.length + ' classe(s) créée(s)'); });
   };
 }
 function shareBox(text) {
@@ -1544,7 +1803,7 @@ function shareBox(text) {
    <div class="row" style="margin-top:12px"><button class="btn p" id="shc">Copier</button>
    ${u ? `<a class="btn" target="_blank" rel="noopener" href="https://teams.microsoft.com/share?href=${encodeURIComponent(u)}&msgText=${encodeURIComponent(text)}">Partager dans Microsoft Teams</a>
    <a class="btn" target="_blank" rel="noopener" href="https://classroom.google.com/share?url=${encodeURIComponent(u)}&title=${encodeURIComponent(text)}">Partager dans Google Classroom</a>` : ''}</div>
-   <p class="sm mut">Teams et Classroom s'ouvrent dans un nouvel onglet avec un lien vers Abaque ; vos élèves doivent avoir accès à cette page pour l'ouvrir.</p>`);
+   <p class="sm mut">Teams et Classroom s'ouvrent dans un nouvel onglet avec un lien vers Abaque ; vos élèves s'y connectent avec leur propre compte.</p>`);
   $('#shc').onclick = () => copyText($('#shx').value);
 }
 function rewardForm(uid) {
@@ -1597,7 +1856,7 @@ function resourceForm(id, preset = {}) {
     <div><label for="rs-ch">Chapitre</label><select id="rs-ch"></select></div></div>
     <div><label for="rs-x">Contenu (texte, formules entre $…$)</label><textarea id="rs-x">${esc(r.text)}</textarea></div>
     <div><label for="rs-u">Lien (https://…, par exemple une vidéo)</label><input id="rs-u" value="${esc(r.url)}" placeholder="https://"></div>
-    ${S.assets ? `<div><label for="rs-f">Fichier (image, vidéo, PDF)</label><input type="file" id="rs-f" accept="image/*,video/*,application/pdf">${r.assetId ? '<p class="sm mut">Un fichier est déjà joint ; en choisir un autre le remplace.</p>' : ''}</div>` : '<p class="sm mut">L\'envoi de fichiers demande le niveau Éditeur sur cette page.</p>'}
+    ${S.assets ? `<div><label for="rs-f">Fichier (image, vidéo, PDF)</label><input type="file" id="rs-f" accept="image/*,video/*,application/pdf">${r.assetId ? '<p class="sm mut">Un fichier est déjà joint ; en choisir un autre le remplace.</p>' : ''}</div>` : '<p class="sm mut">L\'envoi de fichiers n\'est pas disponible.</p>'}
     <div><label>Partager avec les classes</label>${myClasses().map(c => `<label class="choice"><input type="checkbox" data-rc="${esc(c.id)}" ${(r.classIds || []).includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('') || '<p class="sm mut">Aucune classe.</p>'}</div>
     <label class="choice"><input type="checkbox" id="rs-p" ${r.private ? 'checked' : ''}> Réservée aux professeurs (les élèves ne la voient que si elle est partagée avec leur classe)</label>
     <div class="row"><button class="btn p" id="rs-ok">Enregistrer</button>${id ? '<button type="button" class="btn r" id="rs-del">Supprimer</button>' : ''}<span class="sm mut" id="rs-st"></span></div></form>`, { wide: true });
@@ -1607,11 +1866,11 @@ function resourceForm(id, preset = {}) {
     e.preventDefault(); const btn = $('#rs-ok', b); btn.disabled = true;
     const data = { title: $('#rs-t', b).value.trim(), cat: $('#rs-c', b).value, manualId: $('#rs-m', b).value || null, chId: $('#rs-ch', b).value || null, text: $('#rs-x', b).value, url: safeUrl($('#rs-u', b).value) || '', classIds: $$('[data-rc]:checked', b).map(x => x.dataset.rc), private: $('#rs-p', b).checked, owner: r.owner || S.uid, schoolId: r.schoolId || curSchool(), hidden: !!r.hidden, updatedAt: now(), assetId: r.assetId || null, contentType: r.contentType || '' };
     if ($('#rs-u', b).value.trim() && !data.url) { btn.disabled = false; return toast('Le lien doit commencer par https://', 'err'); }
-    const f = $('#rs-f', b) && $('#rs-f', b).files[0];
-    if (f) { $('#rs-st', b).textContent = 'Envoi du fichier…'; try { const a = await S.assets.upload(f); data.assetId = a.id; data.contentType = a.contentType || f.type; } catch (er) { btn.disabled = false; $('#rs-st', b).textContent = ''; return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
-    if (await W('resources/' + (id || nid()), data)) { closeModal(); toast('Ressource enregistrée'); } else btn.disabled = false;
+    const f = $('#rs-f', b) && $('#rs-f', b).files[0], rid = id || nid(), oldAsset = r.assetId;
+    if (f) { $('#rs-st', b).textContent = 'Envoi du fichier…'; try { const a = await S.assets.upload(f, { kind: 'res', resId: rid, onProgress: x => { $('#rs-st', b).textContent = 'Envoi du fichier… ' + Math.round(100 * x) + ' %'; } }); data.assetId = a.id; data.contentType = a.contentType || f.type; } catch (er) { btn.disabled = false; $('#rs-st', b).textContent = ''; return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
+    if (await W('resources/' + rid, data)) { if (f && oldAsset) S.assets.delete(oldAsset).catch(() => {}); closeModal(); toast('Ressource enregistrée'); } else btn.disabled = false;
   };
-  const del = $('#rs-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', `Supprimer « ${r.title} » ?`, 'Supprimer', true)) W('resources/' + id, null, 'delete'); });
+  const del = $('#rs-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', `Supprimer « ${r.title} » ?`, 'Supprimer', true)) { if (await W('resources/' + id, null, 'delete') && r.assetId) S.assets.delete(r.assetId).catch(() => {}); closeModal(); } });
 }
 function shareResource(id) {
   const r = S.resources[id];
@@ -1677,9 +1936,9 @@ function exerciseForm(id, preset = {}) {
     const data = { ...e, type: t, level: +$('#ef-l', b).value, q: $('#ef-q', b).value.trim(), answer: $('#ef-ans', b).value.trim(), choices: kept.map(x => x.c), correct: Math.max(0, kept.findIndex(x => x.k === okk)), expl: $('#ef-x', b).value.trim(), owner: e.owner || S.uid, order: e.order || now() };
     if (t === 'qcm' && kept.length < 2) return toast('Il faut au moins deux propositions.', 'err');
     if (t !== 'qcm' && !data.answer) return toast('Indiquez la réponse.', 'err');
-    if (await W('exercises/' + (id || nid()), data)) { closeModal(); toast('Exercice enregistré'); }
+    if (await saveExercise(id || nid(), data)) { closeModal(); toast('Exercice enregistré'); }
   };
-  const del = $('#ef-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', 'Supprimer cet exercice ?', 'Supprimer', true)) { await W('exercises/' + id, null, 'delete'); closeModal(); } });
+  const del = $('#ef-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', 'Supprimer cet exercice ?', 'Supprimer', true)) { await deleteExercise(id); closeModal(); } });
 }
 
 // ---------- Devoirs, tâches, évaluations ----------
@@ -1754,7 +2013,10 @@ function taskDetail(tid) {
   $$('[data-adjok]', b).forEach(x => x.onclick = async () => { const u = x.dataset.adjok, v = +$(`[data-adj="${u}"]`, b).value; if (isNaN(v)) return; if (await W('work/' + u, { results: { [tid]: { adjusted: v, adjustedBy: S.uid } } }, 'update')) toast('Résultat modifié'); });
   $$('[data-see]', b).forEach(x => x.onclick = () => { const r = resultOf(x.dataset.see, tid); Object.entries(r.items || {}).forEach(([id, it]) => { S.draft['sv:' + id] = it.a; }); modal(nameOf(x.dataset.see) + ' — ' + t.title, Object.entries(r.items || {}).map(([id, it], i) => exHTML(id, 'sv:' + id, { num: i + 1, result: it.ok, disabled: true, showAnswer: true })).join(''), { wide: true }); });
   $$('[data-rw]', b).forEach(x => x.onclick = () => rewardForm(x.dataset.rw));
-  const sc = $('#td-sc', b); sc && (sc.onclick = async () => { await W('tasks/' + tid, { showCorrection: !t.showCorrection }, 'update'); closeModal(); if (!t.showCorrection) W('msgs/' + nid(), { classId: t.classId, from: S.uid, at: now(), kind: 'corrige', text: `La correction de « ${t.title} » est disponible dans tes résultats.` }); });
+  const sc = $('#td-sc', b); sc && (sc.onclick = async () => { const on = !t.showCorrection; await W('tasks/' + tid, { showCorrection: on }, 'update');
+    // la correction rendue visible ouvre les réponses de ces exercices à la classe
+    for (const x of (t.exIds || [])) if (S.exbase[x] && S.exbase[x].type !== 'carte') await W('answers/' + x, { shared: on ? S.db.arrayUnion(t.classId) : S.db.arrayRemove(t.classId) }, 'update');
+    closeModal(); if (!t.showCorrection) W('msgs/' + nid(), { classId: t.classId, from: S.uid, at: now(), kind: 'corrige', text: `La correction de « ${t.title} » est disponible dans tes résultats.` }); });
   const pdf = $('#td-pdf', b); pdf && (pdf.onclick = () => evalPdf(tid));
   const sk = $('#td-sk', b); sk && (sk.onclick = () => skoreExport(tid));
   $('#td-csv', b).onclick = () => download(`resultats-${t.title.replace(/[^\w-]+/g, '_')}.csv`, toCSV([['Nom', 'Prénom', 'Classe', 'Score', 'Maximum', 'Pourcentage', 'Rendu le'], ...s.mem.map(u => { const p = S.profiles[u], r = resultOf(u, tid); return [p.last, p.first, (S.classes[t.classId] || {}).name, r ? scoreOf(r) : '', r ? r.max : '', r ? pct(scoreOf(r), r.max) : '', r ? new Date(r.at).toLocaleString('fr-BE') : '']; })]));
@@ -1895,6 +2157,14 @@ view('prof:agenda', main => {
 // Espace administrateur
 // ============================================================
 const ROLE_L = { admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', attente: 'En attente' };
+// rôle : document roles/ (seul l'administrateur l'écrit) + fiche publique des enseignants
+async function setRole(u, role) {
+  if (!(await W('roles/' + u, { role, approved: true, by: S.uid, at: now() }))) return false;
+  const p = S.profiles[u] || {};
+  if (role === 'prof' || role === 'admin') await W('staff/' + u, { first: p.first || '', last: p.last || '', color: p.color || colorFor(u), role });
+  else if (S.staff[u]) await W('staff/' + u, null, 'delete');
+  return true;
+}
 function pendingList() {
   return Object.keys(S.profiles).filter(u => u !== S.uid).filter(u => { const r = baseRole(u), p = S.profiles[u]; return r === 'attente' || (p.requestedRole === 'prof' && r === 'eleve'); });
 }
@@ -1905,7 +2175,7 @@ view('admin:accueil', main => {
   <div class="grid">${[['Écoles', Object.keys(S.schools).length, 'ecoles'], ['Élèves', by('eleve'), 'utilisateurs'], ['Professeurs', by('prof'), 'utilisateurs'], ['Administrateurs', by('admin') + (S.isOwner ? 0 : 0), 'utilisateurs'], ['Classes', Object.keys(S.classes).length, 'aclasses'], ['Manuels', Object.keys(S.manuals).length, 'manuels'], ['Exercices', Object.keys(S.exercises).length, 'manuels'], ["Codes d'activation", Object.keys(S.codesecret).length, 'codes']].map(([l, n, h]) => `<a class="card" href="#${h}" style="text-decoration:none;color:inherit"><div class="mut sm">${l}</div><div style="font-size:34px;font-weight:600;line-height:1.1">${n}</div></a>`).join('')}</div>
   <div class="sheet margin stack" style="margin-top:18px"><h2>Mise en route</h2><ol>
    <li>Importez vos manuels dans <a href="#manuels">Manuels (import)</a> (texte structuré et, si vous voulez, le PDF du livre).</li>
-   <li>Partagez cette page depuis claude.ai en <b>invitant</b> chaque personne : <b>Contributeur</b> pour les élèves, <b>Éditeur</b> pour les professeurs. Un <b>lien public</b> ne suffit pas : il donne un accès en lecture seule, sans possibilité de créer un compte.</li>
+   <li>Donnez l'adresse du site aux élèves et aux professeurs : chacun crée son compte (adresse e-mail ou Google). Tout nouveau compte est <b>élève</b>.</li>
    <li>Validez les demandes de rôle professeur dans <a href="#roles">Rôles et demandes</a>.</li>
    <li>Les professeurs créent leurs classes et donnent le code aux élèves. Les manuels non gratuits se débloquent par la classe ou par un <a href="#codes">code d'activation</a>.</li></ol></div>`;
 });
@@ -1936,13 +2206,13 @@ view('admin:utilisateurs', main => {
     <td class="sm">${(p.classIds || []).map(c => S.classes[c] ? `<span class="pill">${esc(S.classes[c].name)}</span>` : '').join(' ') || '—'}</td>
     <td class="sm">${esc(fmtD(p.createdAt))}</td>
     <td>${own ? `<button class="btn s" data-lic="${esc(u)}">Licences (${licList(u).length})</button>` : `<div class="row"><button class="btn s" data-lic="${esc(u)}">Licences (${licList(u).length})</button><button class="btn s" data-rms="${esc(u)}">Retirer de l'école</button><button class="btn s r" data-del="${esc(u)}">Supprimer</button></div>`}</td></tr>`; }).join('')}</tbody></table></div>
-  <p class="sm mut">Changer le rôle ici ne change pas le niveau de partage claude.ai : un professeur doit aussi recevoir le niveau Éditeur pour enregistrer des classes et des devoirs.</p>`;
+  <p class="sm mut">Le rôle est vérifié par les règles de sécurité de la base : un élève ne peut pas se donner lui-même un autre rôle.</p>`;
   $$('[data-ut]').forEach(b => b.onclick = () => { f.tab = b.dataset.ut; render(); });
   $('#u-q').oninput = e => { f.q = e.target.value; clearTimeout(S._uq); S._uq = setTimeout(() => { render(); setTimeout(() => { const x = $('#u-q'); x && (x.focus(), x.setSelectionRange(x.value.length, x.value.length)); }, 30); }, 400); };
-  $$('[data-role]').forEach(s => s.onchange = async () => { const u = s.dataset.role; if (s.value === 'attente') return; if (await W('roles/' + u, { role: s.value, approved: true, by: S.uid, at: now() })) { if (S.profiles[u].requestedRole) W('profiles/' + u, { requestedRole: null }, 'update'); toast('Rôle modifié'); } });
+  $$('[data-role]').forEach(s => s.onchange = async () => { const u = s.dataset.role; if (s.value === 'attente') return; if (await setRole(u, s.value)) { if (S.profiles[u].requestedRole) W('profiles/' + u, { requestedRole: null }, 'update'); toast('Rôle modifié'); } });
   $$('[data-lic]').forEach(b => b.onclick = () => userLicenses(b.dataset.lic));
   $$('[data-rms]').forEach(b => b.onclick = async () => { const u = b.dataset.rms, p = S.profiles[u], sch2 = curSchool(); if (!(await ask("Retirer de l'école", `${nameOf(u)} n'aura plus accès à ${(S.schools[sch2] || {}).name || "l'école"} ni à ses classes.`, 'Retirer', true))) return; const ids = (p.schoolIds || []).filter(x => x !== sch2); W('profiles/' + u, { schoolIds: ids, curSchool: ids[0] || null, classIds: (p.classIds || []).filter(c => (S.classes[c] || {}).schoolId !== sch2) }, 'update'); });
-  $$('[data-del]').forEach(b => b.onclick = async () => { const u = b.dataset.del; if (!(await ask('Supprimer le compte', `Le profil, le rôle et tous les résultats de ${nameOf(u)} seront supprimés définitivement. Ses notes et annotations privées restent dans son espace personnel.`, 'Supprimer définitivement', true))) return; await W('work/' + u, null, 'delete'); await W('roles/' + u, null, 'delete'); await W('links/' + u, null, 'delete'); await W('profiles/' + u, null, 'delete'); toast('Compte supprimé'); });
+  $$('[data-del]').forEach(b => b.onclick = async () => { const u = b.dataset.del; if (!(await ask('Supprimer le compte', `Le profil, le rôle et tous les résultats de ${nameOf(u)} seront supprimés définitivement. Ses notes et annotations privées restent dans son espace personnel (il peut les effacer en supprimant lui-même son compte).`, 'Supprimer définitivement', true))) return; await W('work/' + u, null, 'delete'); for (const k of Object.keys(S.lic[u] || {})) await revokeLicense(u, k); if (S.staff[u]) await W('staff/' + u, null, 'delete'); await W('roles/' + u, null, 'delete'); await W('profiles/' + u, null, 'delete'); toast("Compte supprimé. Le compte de connexion se supprime dans la console Firebase (Authentication)."); });
   $('#u-csv').onclick = () => download('utilisateurs.csv', toCSV([['Nom', 'Prénom', 'Rôle', 'Écoles', 'Classes'], ...list.map(u => { const p = S.profiles[u]; return [p.last, p.first, ROLE_L[baseRole(u)] || '', (p.schoolIds || []).map(s => (S.schools[s] || {}).name).filter(Boolean).join(', '), (p.classIds || []).map(c => (S.classes[c] || {}).name).filter(Boolean).join(', ')]; })]));
 });
 function userLicenses(uid) {
@@ -1957,9 +2227,9 @@ view('admin:roles', main => {
   <div class="sheet margin stack"><h2>Demandes à valider</h2>${pend.map(u => { const p = S.profiles[u], r = baseRole(u); return `<div class="row">${avatar(u)}<div class="sp"><b>${esc(nameOf(u))}</b><div class="sm mut">${r === 'attente' ? 'Nouvelle inscription' : 'Demande le rôle professeur'} · ${esc(fmtD(p.requestedAt || p.createdAt))}</div></div>
     ${r === 'attente' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="eleve">Accepter comme élève</button>` : ''}${p.requestedRole === 'prof' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="prof">Accepter comme professeur</button>` : ''}<button class="btn s r" data-no="${esc(u)}">Refuser</button></div>`; }).join('') || '<p class="mut">Aucune demande en attente.</p>'}</div>
   <div class="sheet stack" style="margin-top:16px"><h2>Équipe pédagogique</h2><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Classes</th><th></th></tr></thead><tbody>${staff.map(u => `<tr><td>${esc(nameOf(u))}</td><td>${esc(ROLE_L[baseRole(u)])}</td><td class="sm">${Object.values(S.classes).filter(c => c.teacherUid === u).map(c => esc(c.name)).join(', ') || '—'}</td><td>${u === S.uid && S.isOwner ? '' : `<select data-role="${esc(u)}" style="width:auto">${['eleve', 'prof', 'admin'].map(x => `<option value="${x}" ${baseRole(u) === x ? 'selected' : ''}>${ROLE_L[x]}</option>`).join('')}</select>`}</td></tr>`).join('')}</tbody></table></div>`;
-  $$('[data-ok]').forEach(b => b.onclick = async () => { const u = b.dataset.ok; if (await W('roles/' + u, { role: b.dataset.r, approved: true, by: S.uid, at: now() })) { W('profiles/' + u, { requestedRole: null }, 'update'); toast(nameOf(u) + ' : ' + ROLE_L[b.dataset.r]); } });
+  $$('[data-ok]').forEach(b => b.onclick = async () => { const u = b.dataset.ok; if (await setRole(u, b.dataset.r)) { W('profiles/' + u, { requestedRole: null }, 'update'); toast(nameOf(u) + ' : ' + ROLE_L[b.dataset.r]); } });
   $$('[data-no]').forEach(b => b.onclick = async () => { const u = b.dataset.no, r = baseRole(u); if (r === 'attente') { if (await ask('Refuser', `Refuser l'inscription de ${nameOf(u)} ? Son profil sera supprimé.`, 'Refuser', true)) { await W('roles/' + u, null, 'delete'); W('profiles/' + u, null, 'delete'); } } else W('profiles/' + u, { requestedRole: null }, 'update'); });
-  $$('[data-role]').forEach(s => s.onchange = () => W('roles/' + s.dataset.role, { role: s.value, approved: true, by: S.uid, at: now() }));
+  $$('[data-role]').forEach(s => s.onchange = () => setRole(s.dataset.role, s.value));
 });
 
 // ---------- Import des manuels ----------
@@ -1972,13 +2242,13 @@ view('admin:manuels', main => {
    <div class="g2"><div><label for="pi-t">Titre</label><input id="pi-t" placeholder="Repris du nom du fichier si vide"></div><div><label for="pi-l">Niveau</label><input id="pi-l" placeholder="Ex. 3e secondaire"></div></div>
    <div class="row"><div><label for="pi-c">Couleur</label><input type="color" id="pi-c" value="#1f5fbf"></div><label class="choice" style="margin-top:28px"><input type="checkbox" id="pi-f"> Gratuit (sans code)</label></div>
    <div><label for="pi-ch">Chapitres (facultatif, un par ligne : « Titre : 1-4 »)</label><textarea id="pi-ch" style="min-height:70px" placeholder="Laisser vide : tout le PDF forme un seul chapitre"></textarea></div>
-   <div class="row"><button class="btn p" id="pi-go">Importer le PDF</button><span id="pi-st" class="sm mut"></span></div>` : '<div class="note">L\'envoi de PDF demande le niveau Éditeur sur cette page.</div>'}
+   <div class="row"><button class="btn p" id="pi-go">Importer le PDF</button><span id="pi-st" class="sm mut"></span></div>` : '<p class="mut">Chargement…</p>'}
   </div>
   <div class="g2">
    <div class="sheet stack"><h2>${d.impId ? 'Remplacer le contenu de « ' + esc((S.manuals[d.impId] || {}).title) + ' »' : 'Importer un manuel'}</h2>
     <div class="row"><input type="file" id="im-f" accept=".txt,.md,text/plain,text/markdown" style="flex:1"><button class="btn" id="im-ex">Charger l'exemple</button><button class="btn" id="im-help">Format</button></div>
     <textarea id="im-t" style="min-height:320px;font-family:ui-monospace,Menlo,monospace;font-size:14px" placeholder="# Titre du manuel&#10;## Chapitre&#10;### Page&#10;Texte…&#10;? [1] Question = réponse">${esc(d.impText || '')}</textarea>
-    ${S.assets ? `<div><label for="im-pdf">PDF du livre (facultatif, 20 Mo maximum)</label><input type="file" id="im-pdf" accept="application/pdf"><p class="sm mut" style="margin:4px 0 0">Avec un PDF, indiquez sous chaque chapitre la ligne « pages: 3-10 » : les pages du livre s'affichent alors dans le manuel, avec annotations et rapporteur.</p></div>` : '<p class="note">L\'envoi de PDF demande le niveau Éditeur sur cette page.</p>'}
+    ${S.assets ? `<div><label for="im-pdf">PDF du livre (facultatif, 20 Mo maximum)</label><input type="file" id="im-pdf" accept="application/pdf"><p class="sm mut" style="margin:4px 0 0">Avec un PDF, indiquez sous chaque chapitre la ligne « pages: 3-10 » : les pages du livre s'affichent alors dans le manuel, avec annotations et rapporteur.</p></div>` : ''}
     <div class="row"><button class="btn" id="im-prev">Prévisualiser</button><button class="btn p" id="im-go">Importer</button>${d.impId ? '<button class="btn" id="im-cancel">Annuler le remplacement</button>' : ''}</div>
     <div id="im-out"></div></div>
    <div class="sheet stack"><h2>Manuels importés</h2>${Object.entries(S.manuals).map(([id, m]) => `<div class="card"><div class="row"><div style="width:90px">${coverHTML(id, m)}</div><div class="sp"><b>${esc(m.title)}</b><div class="sm mut">${(m.chapters || []).length} chapitre(s) · ${Object.values(S.exercises).filter(e => e.manualId === id).length} exercice(s)${m.assetId ? ' · PDF' : ''}${m.answerAssetId ? ' + corrigé' : ''} · ${m.free ? 'gratuit' : 'sur code ou par la classe'}</div></div></div>
@@ -2020,11 +2290,11 @@ async function importManual(existing) {
   go.disabled = true; const st = t => { out.innerHTML = `<p class="hand">${esc(t)}</p>`; };
   try {
     let assetId = old ? old.assetId || null : null;
-    if (pdfFile) { st('Envoi du PDF…'); const a = await S.assets.upload(pdfFile); assetId = a.id; }
     const mid = existing || nid();
+    if (pdfFile) { st('Envoi du PDF…'); const a = await S.assets.upload(pdfFile, { kind: 'manual', manualId: mid, onProgress: x => st('Envoi du PDF… ' + Math.round(100 * x) + ' %') }); if (old && old.assetId) S.assets.delete(old.assetId).catch(() => {}); assetId = a.id; }
     if (existing) { // on retire les exercices et ressources importés précédemment
       st('Nettoyage de l\'ancienne version…');
-      for (const [id, e] of Object.entries(S.exercises)) if (e.manualId === mid && e.imported) await W('exercises/' + id, null, 'delete');
+      for (const [id, e] of Object.entries(S.exbase)) if (e.manualId === mid && e.imported) await deleteExercise(id);
       for (const [id, r] of Object.entries(S.resources)) if (r.manualId === mid && r.imported) await W('resources/' + id, null, 'delete');
     }
     const oldCh = old ? old.chapters || [] : [];
@@ -2035,8 +2305,8 @@ async function importManual(existing) {
       st(`Chapitre ${i + 1}/${M.chapters.length} : ${c.title} (${Math.round(100 * n / total)} %)`);
       const chap = { pages: c.pages.map(p => ({ title: p.title, blocks: p.blocks })) };
       if (JSON.stringify(chap).length > 240000) throw new Error(`Le chapitre « ${c.title} » est trop long : découpez-le en plusieurs chapitres.`);
-      await W('chap/' + mid + '.' + cid, chap); n++;
-      for (let k = 0; k < c.ex.length; k++) { const e = c.ex[k]; await W('exercises/' + mid + '-' + cid + '-' + k, { manualId: mid, chId: cid, type: e.type, level: Math.max(1, Math.min(3, e.level || 2)), q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: k, imported: true }); n++; }
+      await W('chap/' + mid + '.' + cid, { ...chap, manualId: mid }); n++;
+      for (let k = 0; k < c.ex.length; k++) { const e = c.ex[k]; await saveExercise(mid + '-' + cid + '-' + k, { manualId: mid, chId: cid, type: e.type, level: Math.max(1, Math.min(3, e.level || 2)), q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: k, imported: true }); n++; }
       for (let k = 0; k < c.cards.length; k++) { const e = c.cards[k]; await W('exercises/' + mid + '-' + cid + '-k' + k, { manualId: mid, chId: cid, type: 'carte', level: 1, q: e.front, answer: e.back, order: 1000 + k, imported: true }); n++; }
       for (let k = 0; k < c.res.length; k++) { const r = c.res[k]; await W('resources/' + mid + '-' + cid + '-r' + k, { title: r.title, cat: r.cat, manualId: mid, chId: cid, text: r.text || '', url: safeUrl(r.url) || '', classIds: [], private: ['prep', 'corrige'].includes(r.cat), owner: S.uid, schoolId: null, hidden: false, imported: true, updatedAt: now() }); n++; }
     }
@@ -2065,9 +2335,10 @@ async function importPdfManual() {
     if (errs.length) { btn.disabled = false; st(''); return toast('Lignes de chapitres illisibles : ' + errs.join(' ; '), 'err'); }
     const title = $('#pi-t').value.trim() || f.name.replace(/\.pdf$/i, '').replace(/[-_]+/g, ' ');
     if (!chapters.length) chapters.push({ id: 'c1-' + nid().slice(0, 4), title, pdf: [1, n], nPages: n });
-    st('Envoi du PDF élève…'); const a1 = await S.assets.upload(f);
-    let a2 = null; if (fa) { st('Envoi du corrigé…'); a2 = await S.assets.upload(fa); }
-    if (await W('manuals/' + nid(), { title, level: $('#pi-l').value.trim(), color: $('#pi-c').value, free: $('#pi-f').checked, assetId: a1.id, answerAssetId: a2 ? a2.id : null, kind: 'pdf', chapters, createdAt: now(), updatedAt: now(), by: S.uid })) { toast('PDF importé : ' + title); render(); }
+    const mid = nid();
+    st('Envoi du PDF élève…'); const a1 = await S.assets.upload(f, { kind: 'manual', manualId: mid, onProgress: x => st('Envoi du PDF élève… ' + Math.round(100 * x) + ' %') });
+    let a2 = null; if (fa) { st('Envoi du corrigé…'); a2 = await S.assets.upload(fa, { kind: 'answers', manualId: mid, onProgress: x => st('Envoi du corrigé… ' + Math.round(100 * x) + ' %') }); }
+    if (await W('manuals/' + mid, { title, level: $('#pi-l').value.trim(), color: $('#pi-c').value, free: $('#pi-f').checked, assetId: a1.id, answerAssetId: a2 ? a2.id : null, kind: 'pdf', chapters, createdAt: now(), updatedAt: now(), by: S.uid })) { toast('PDF importé : ' + title); render(); }
   } catch (e) { console.warn(e); toast('Import impossible : ' + (e.message || e.code || e), 'err'); }
   btn.disabled = false; st('');
 }
@@ -2080,8 +2351,8 @@ function manualMeta(id) {
    <button class="btn p">Enregistrer</button></form>`);
   b.querySelector('form').onsubmit = async e => { e.preventDefault();
     const fa = $('#mm-a', b) && $('#mm-a', b).files[0], patch = {};
-    if (fa) { try { patch.answerAssetId = (await S.assets.upload(fa)).id; } catch (er) { return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
-    else if ($('#mm-ax', b) && $('#mm-ax', b).checked) patch.answerAssetId = null;
+    if (fa) { try { toast('Envoi du corrigé…'); patch.answerAssetId = (await S.assets.upload(fa, { kind: 'answers', manualId: id })).id; if (m.answerAssetId) S.assets.delete(m.answerAssetId).catch(() => {}); } catch (er) { return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
+    else if ($('#mm-ax', b) && $('#mm-ax', b).checked) { patch.answerAssetId = null; S.assets.delete(m.answerAssetId).catch(() => {}); }
     W('manuals/' + id, { ...patch, title: $('#mm-t', b).value.trim(), level: $('#mm-l', b).value.trim(), color: $('#mm-c', b).value, free: $('#mm-f', b).checked, schoolId: $('#mm-s', b).value || null, updatedAt: now() }, 'update'); closeModal(); };
 }
 function addExercisesText(mid) {
@@ -2093,7 +2364,7 @@ function addExercisesText(mid) {
     const { M, errs } = parseManual('## x\n' + $('#ax-t', b).value); const c = M.chapters[0]; const cid = $('#ax-c', b).value;
     if (errs.length) toast(errs[0], 'err'); if (!c || (!c.ex.length && !c.cards.length)) return toast('Aucun exercice reconnu.', 'err');
     let k = 0; const base = now();
-    for (const e of c.ex) await W('exercises/' + nid(), { manualId: mid, chId: cid, type: e.type, level: e.level || 2, q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: base + k++, owner: S.uid });
+    for (const e of c.ex) await saveExercise(nid(), { manualId: mid, chId: cid, type: e.type, level: e.level || 2, q: e.q, answer: e.answer || '', choices: e.choices || [], correct: e.correct || 0, expl: e.expl || '', order: base + k++, owner: S.uid });
     for (const e of c.cards) await W('exercises/' + nid(), { manualId: mid, chId: cid, type: 'carte', level: 1, q: e.front, answer: e.back, order: base + k++, owner: S.uid });
     closeModal(); toast(k + ' élément(s) ajouté(s)');
   };
@@ -2102,7 +2373,8 @@ async function deleteManual(id) {
   const m = S.manuals[id];
   if (!(await ask('Supprimer le manuel', `« ${m.title} », ses pages, ses exercices et ses ressources liées seront supprimés. Les résultats déjà enregistrés restent.`, 'Supprimer', true))) return;
   for (const c of m.chapters || []) await W('chap/' + id + '.' + c.id, null, 'delete');
-  for (const [eid, e] of Object.entries(S.exercises)) if (e.manualId === id) await W('exercises/' + eid, null, 'delete');
+  for (const [eid, e] of Object.entries(S.exbase)) if (e.manualId === id) await deleteExercise(eid);
+  for (const a of [m.assetId, m.answerAssetId]) if (a && S.assets) await S.assets.delete(a).catch(() => {});
   for (const [rid, r] of Object.entries(S.resources)) if (r.manualId === id) await W('resources/' + rid, null, 'delete');
   for (const [h, c] of Object.entries(S.codesecret)) if (c.manualId === id) { await W('codes/' + h, null, 'delete'); await W('codesecret/' + h, null, 'delete'); }
   await W('manuals/' + id, null, 'delete'); toast('Manuel supprimé');
@@ -2155,14 +2427,13 @@ view('admin:codes', main => {
 view('admin:acces', main => {
   main.innerHTML = `<div class="hd"><h1>Accès et Smartschool</h1></div><div class="g2">
    <div class="sheet margin stack"><h2>Qui peut entrer</h2>
-    <p>L'accès à la plateforme passe par le partage de cette page sur claude.ai. Le niveau de partage décide de ce que chacun peut enregistrer :</p>
-    <div class="note">Lien public : les visiteurs extérieurs à votre organisation sont en lecture seule. Ils ne peuvent ni créer de compte, ni faire de devoirs. Invitez-les plutôt avec le bon niveau.</div>
-    <table><tbody><tr><td><b>Contributeur</b></td><td class="sm">Élèves : rejoindre une classe, faire les devoirs, s'entraîner, noter, annoter.</td></tr><tr><td><b>Éditeur</b></td><td class="sm">Professeurs et administrateurs : classes, devoirs, ressources, résultats, import de manuels.</td></tr><tr><td><b>Lecteur</b></td><td class="sm">Consultation seule, rien n'est enregistré.</td></tr></tbody></table>
+    <p>Chacun crée son compte sur le site (adresse e-mail vérifiée, ou Google). Le rôle décide de ce que chacun peut faire, et les règles de sécurité de la base le vérifient :</p>
+    <table><tbody><tr><td><b>Élève</b></td><td class="sm">Rôle de tout nouveau compte : rejoindre une classe avec son code, faire les devoirs, s'entraîner, noter, annoter.</td></tr><tr><td><b>Professeur</b></td><td class="sm">Validé par un administrateur : classes, devoirs, ressources, résultats de ses classes.</td></tr><tr><td><b>Administrateur</b></td><td class="sm">Écoles, utilisateurs, rôles, import de manuels, codes d'activation.</td></tr></tbody></table>
     <h3>Inscriptions</h3>${Object.entries(S.schools).map(([id, s]) => `<label class="choice"><input type="checkbox" data-val="${esc(id)}" ${s.access === 'validation' ? 'checked' : ''}> ${esc(s.name)} : valider chaque nouveau compte</label>`).join('')}
     <p class="sm mut">Les comptes en attente apparaissent dans « Rôles et demandes ».</p></div>
    <div class="sheet stack"><h2>Smartschool</h2>
-    <div class="note">La connexion Smartschool (identification, synchronisation automatique des classes, envoi vers Skore) n'est pas active. Elle demande un serveur enregistré chez Smartschool qui garde une clé secrète client. Cette plateforme n'a pas de serveur et sa base de données est lisible par ses utilisateurs : une clé secrète n'y serait pas en sécurité. Il n'y a donc volontairement pas de champ pour la saisir ici.</div>
-    <p>Ce qui fonctionne à la place :</p><ul><li><b>Classes</b> : import d'un CSV (colonne « classe ») dans Classes.</li><li><b>Résultats</b> : export CSV converti sur le total de votre choix, à encoder ou importer dans Skore.</li><li><b>Identification</b> : le compte claude.ai de chaque utilisateur.</li></ul>
+    <div class="note">La connexion Smartschool (identification, synchronisation automatique des classes, envoi vers Skore) n'est pas active. Elle demande un serveur enregistré chez Smartschool qui garde une clé secrète client. Cette plateforme est un site statique, sans serveur : une clé secrète ne peut pas y être gardée en sécurité. Il n'y a donc volontairement pas de champ pour la saisir ici.</div>
+    <p>Ce qui fonctionne à la place :</p><ul><li><b>Classes</b> : import d'un CSV (colonne « classe ») dans Classes.</li><li><b>Résultats</b> : export CSV converti sur le total de votre choix, à encoder ou importer dans Skore.</li><li><b>Identification</b> : le compte Abaque de chaque utilisateur (e-mail ou Google).</li></ul>
     <button class="btn" id="ac-csv">Importer des classes (CSV)</button></div></div>`;
   $$('[data-val]').forEach(c => c.onchange = () => W('schools/' + c.dataset.val, { access: c.checked ? 'validation' : 'ouvert' }, 'update'));
   $('#ac-csv').onclick = csvClassImport;

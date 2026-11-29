@@ -12,6 +12,18 @@ function taskStats(t, tid) {
   const avg = done.length ? Math.round(done.reduce((a, u) => { const r = resultOf(u, tid); return a + pct(scoreOf(r), r.max); }, 0) / done.length) : null;
   return { mem, done, avg };
 }
+// évaluations envoyées sans correction visible : le professeur (qui a les réponses) calcule le score
+const graded = new Set();
+function gradePending() {
+  Object.entries(S.work).forEach(([u, w]) => Object.entries(w.results || {}).forEach(([tid, r]) => {
+    if (!r || r.score !== null || graded.has(u + tid)) return;
+    const t = S.tasks[tid]; if (!t || !myClasses().some(c => c.id === t.classId)) return;
+    const ids = Object.keys(r.items || {}); if (!ids.every(id => S.answers[id])) return;
+    graded.add(u + tid);
+    const items = Object.fromEntries(ids.map(id => [id, { a: r.items[id].a, ok: checkAnswer(S.exercises[id], r.items[id].a) }]));
+    W('work/' + u, { results: { [tid]: { score: Object.values(items).filter(x => x.ok).length, items, pending: false } } }, 'update');
+  }));
+}
 function cellColor(p) { return p === null ? 'var(--paper2)' : p >= 80 ? 'var(--ok2)' : p >= 60 ? 'var(--blue2)' : p >= 40 ? 'var(--warn2)' : 'var(--red2)'; }
 
 view('prof:accueil', main => {
@@ -49,7 +61,7 @@ function classesView(main, admin) {
   $('#c-new').onclick = () => classForm();
   $('#c-csv').onclick = csvClassImport;
   if (!c) return;
-  $('#c-regen').onclick = async () => { if (await ask('Nouveau code', "L'ancien code ne fonctionnera plus. Les élèves déjà inscrits restent dans la classe.", 'Changer le code')) W('classes/' + c.id, { code: mkCode(6) }, 'update'); };
+  $('#c-regen').onclick = async () => { if (await ask('Nouveau code', "L'ancien code ne fonctionnera plus. Les élèves déjà inscrits restent dans la classe.", 'Changer le code')) newClassCode(c.id); };
   $('#c-share').onclick = () => shareBox(`Rejoins la classe « ${c.name} » sur Abaque avec le code ${c.code}`);
   const box = $('#ctab');
   if (tab === 'eleves') {
@@ -60,8 +72,8 @@ function classesView(main, admin) {
       <td><div class="row"><button class="btn s" data-st="${esc(u)}">Suivi</button><button class="btn s" data-rw="${esc(u)}">★ Récompenser</button><button class="btn s" data-mv="${esc(u)}">Déplacer</button><button class="btn s r" data-rm="${esc(u)}">Retirer</button></div></td></tr>`; }).join('')}</tbody></table></div>`
       : `<div class="empty">Aucun élève. Donnez-leur le code <b>${esc(c.code)}</b> : ils le saisissent à la création de leur compte ou dans leur profil.</div>`;
     $$('[data-lv]', box).forEach(s => s.onchange = () => W('classes/' + c.id, { levelOf: { [s.dataset.lv]: +s.value } }, 'update'));
-    $$('[data-rm]', box).forEach(b => b.onclick = async () => { const u = b.dataset.rm; if (await ask('Retirer de la classe', nameOf(u) + ' ne verra plus les devoirs de cette classe.', 'Retirer', true)) W('profiles/' + u, { classIds: studentClassIds(u).filter(x => x !== c.id) }, 'update'); });
-    $$('[data-mv]', box).forEach(b => b.onclick = () => { const u = b.dataset.mv; pickClass('Déplacer ' + nameOf(u) + ' vers…', to => W('profiles/' + u, { classIds: [...new Set([...studentClassIds(u).filter(x => x !== c.id), to])] }, 'update').then(ok => ok && toast('Élève déplacé'))); });
+    $$('[data-rm]', box).forEach(b => b.onclick = async () => { const u = b.dataset.rm; if (await ask('Retirer de la classe', nameOf(u) + ' ne verra plus les devoirs de cette classe.', 'Retirer', true)) setStudentClasses(u, studentClassIds(u).filter(x => x !== c.id)); });
+    $$('[data-mv]', box).forEach(b => b.onclick = () => { const u = b.dataset.mv; pickClass('Déplacer ' + nameOf(u) + ' vers…', to => setStudentClasses(u, [...new Set([...studentClassIds(u).filter(x => x !== c.id), to])]).then(ok => ok && toast('Élève déplacé'))); });
     $$('[data-rw]', box).forEach(b => b.onclick = () => rewardForm(b.dataset.rw));
     $$('[data-st]', box).forEach(b => b.onclick = () => studentDetail(b.dataset.st));
   } else if (tab === 'manuels') {
@@ -71,20 +83,20 @@ function classesView(main, admin) {
      ${ids.filter(mid => S.manuals[mid]).map(mid => { const m = S.manuals[mid]; const ord = (c.chapterOrder || {})[mid] || m.chapters.map(x => x.id); const chs = [...m.chapters].sort((a, b) => { const x = ord.indexOf(a.id), y = ord.indexOf(b.id); return (x < 0 ? 999 : x) - (y < 0 ? 999 : y); });
        return `<h3 style="margin-top:18px">${esc(m.title)}</h3><table><tbody>${chs.map((ch, i) => { const k = chapKey(mid, ch.id), hid = (c.hiddenCh || []).includes(k);
          return `<tr><td style="width:40px" class="mut">${i + 1}</td><td><b style="${hid ? 'opacity:.5;text-decoration:line-through' : ''}">${esc(ch.title)}</b></td><td><div class="row"><button class="btn s" data-up="${esc(mid)}|${esc(ch.id)}" ${i ? '' : 'disabled'} aria-label="Monter">↑</button><button class="btn s" data-dn="${esc(mid)}|${esc(ch.id)}" ${i < chs.length - 1 ? '' : 'disabled'} aria-label="Descendre">↓</button><button class="btn s" data-hc="${esc(k)}">${hid ? 'Afficher' : 'Masquer'}</button><button class="btn s ${(c.showAnswers || {})[k] ? 'on' : ''}" data-sa="${esc(k)}">${(c.showAnswers || {})[k] ? 'Réponses visibles' : 'Montrer les réponses'}</button></div></td></tr>`; }).join('')}</tbody></table>`; }).join('')}`;
-    $$('[data-mm]', box).forEach(x => x.onchange = () => { const s = new Set(c.manualIds || []); x.checked ? s.add(x.dataset.mm) : s.delete(x.dataset.mm); W('classes/' + c.id, { manualIds: [...s] }, 'update'); });
+    $$('[data-mm]', box).forEach(x => x.onchange = () => { const s = new Set(c.manualIds || []); x.checked ? s.add(x.dataset.mm) : s.delete(x.dataset.mm); W('classes/' + c.id, { manualIds: [...s], lastManual: x.dataset.mm }, 'update'); });
     const move = (mid, cid, d) => { const m = S.manuals[mid]; let ord = [...((c.chapterOrder || {})[mid] || [])]; m.chapters.forEach(x => { if (!ord.includes(x.id)) ord.push(x.id); }); ord = ord.filter(id => m.chapters.some(x => x.id === id)); const i = ord.indexOf(cid), j = i + d; if (j < 0 || j >= ord.length) return; [ord[i], ord[j]] = [ord[j], ord[i]]; W('classes/' + c.id, { chapterOrder: { [mid]: ord } }, 'update'); };
     $$('[data-up]', box).forEach(b => b.onclick = () => { const [mid, cid] = b.dataset.up.split('|'); move(mid, cid, -1); });
     $$('[data-dn]', box).forEach(b => b.onclick = () => { const [mid, cid] = b.dataset.dn.split('|'); move(mid, cid, 1); });
     $$('[data-hc]', box).forEach(b => b.onclick = () => { const s = new Set(c.hiddenCh || []); s.has(b.dataset.hc) ? s.delete(b.dataset.hc) : s.add(b.dataset.hc); W('classes/' + c.id, { hiddenCh: [...s] }, 'update'); });
-    $$('[data-sa]', box).forEach(b => b.onclick = () => W('classes/' + c.id, { showAnswers: { [b.dataset.sa]: !(c.showAnswers || {})[b.dataset.sa] } }, 'update'));
+    $$('[data-sa]', box).forEach(b => b.onclick = async () => { const k = b.dataset.sa, on = !(c.showAnswers || {})[k], [mid, chId] = k.split('|'); if (await W('classes/' + c.id, { showAnswers: { [k]: on } }, 'update')) await shareChapterAnswers(c.id, mid, chId, on); });
   } else {
     box.innerHTML = `<form id="cp" class="stack" style="max-width:520px"><div><label for="cp-n">Nom de la classe</label><input id="cp-n" value="${esc(c.name)}"></div>
       <label class="choice"><input type="checkbox" id="cp-f" ${c.free !== false ? 'checked' : ''}> Autoriser l'entraînement libre (les élèves s'exercent en autonomie)</label>
       ${admin ? `<div><label for="cp-t">Professeur titulaire</label><select id="cp-t">${Object.keys(S.profiles).filter(u => ['prof', 'admin'].includes(baseRole(u))).map(u => `<option value="${esc(u)}" ${u === c.teacherUid ? 'selected' : ''}>${esc(nameOf(u))}</option>`).join('')}</select></div>` : ''}
       <div><label>Co-titulaires</label>${Object.keys(S.profiles).filter(u => u !== c.teacherUid && ['prof', 'admin'].includes(baseRole(u))).map(u => `<label class="choice"><input type="checkbox" data-co="${esc(u)}" ${(c.coTeachers || []).includes(u) ? 'checked' : ''}> ${esc(nameOf(u))}</label>`).join('') || '<p class="sm mut">Aucun autre professeur.</p>'}</div>
       <div class="row"><button class="btn p">Enregistrer</button><button type="button" class="btn r" id="cp-del">Supprimer la classe</button></div></form>`;
-    $('#cp').onsubmit = e => { e.preventDefault(); const patch = { name: $('#cp-n').value.trim() || c.name, free: $('#cp-f').checked, coTeachers: $$('[data-co]:checked').map(x => x.dataset.co) }; if ($('#cp-t')) patch.teacherUid = $('#cp-t').value; W('classes/' + c.id, patch, 'update').then(ok => ok && toast('Classe enregistrée')); };
-    $('#cp-del').onclick = async () => { if (!await ask('Supprimer la classe', `La classe « ${c.name} » sera supprimée. Les comptes des élèves restent, mais ils ne seront plus liés à cette classe.`, 'Supprimer', true)) return; for (const u of membersOf(c.id)) await W('profiles/' + u, { classIds: studentClassIds(u).filter(x => x !== c.id) }, 'update'); await W('classes/' + c.id, null, 'delete'); S.draft.cls = null; };
+    $('#cp').onsubmit = e => { e.preventDefault(); const patch = { name: $('#cp-n').value.trim() || c.name, free: $('#cp-f').checked, coTeachers: $$('[data-co]:checked').map(x => x.dataset.co) }; if ($('#cp-t')) patch.teacherUid = $('#cp-t').value; W('classes/' + c.id, patch, 'update').then(async ok => { if (!ok) return; S.classes[c.id] = { ...S.classes[c.id], ...patch }; await syncClassTeachers(c.id); toast('Classe enregistrée'); }); };
+    $('#cp-del').onclick = async () => { if (!await ask('Supprimer la classe', `La classe « ${c.name} » sera supprimée. Les comptes des élèves restent, mais ils ne seront plus liés à cette classe.`, 'Supprimer', true)) return; for (const u of membersOf(c.id)) await setStudentClasses(u, studentClassIds(u).filter(x => x !== c.id)); if (c.code) await W('classcodes/' + c.code, null, 'delete'); await W('classes/' + c.id, null, 'delete'); S.draft.cls = null; };
   }
 }
 function classForm() {
@@ -94,8 +106,9 @@ function classForm() {
     <div><label>Manuels de la classe</label>${staffManuals().map(([id, m]) => `<label class="choice"><input type="checkbox" data-cm="${esc(id)}"> ${esc(m.title)}</label>`).join('') || '<p class="sm mut">Aucun manuel pour l\'instant.</p>'}</div>
     <button class="btn p">Créer</button></form>`);
   b.querySelector('form').onsubmit = async e => {
-    e.preventDefault(); const id = nid();
-    if (await W('classes/' + id, { name: $('#cf-n', b).value.trim(), schoolId: $('#cf-s', b).value, teacherUid: S.uid, coTeachers: [], code: mkCode(6), manualIds: $$('[data-cm]:checked', b).map(x => x.dataset.cm), free: true, createdAt: now() })) { closeModal(); S.draft.cls = id; toast('Classe créée'); }
+    e.preventDefault();
+    const id = await createClass({ name: $('#cf-n', b).value.trim(), schoolId: $('#cf-s', b).value, teacherUid: S.uid, coTeachers: [], manualIds: $$('[data-cm]:checked', b).map(x => x.dataset.cm), free: true, createdAt: now() });
+    if (id) { closeModal(); S.draft.cls = id; toast('Classe créée'); }
   };
 }
 function csvClassImport() {
@@ -108,7 +121,7 @@ function csvClassImport() {
     const exist = new Set(myClasses().map(c => c.name.toLowerCase()));
     const names = [...new Set(rows.slice(start).map(r => (r[ci] || '').trim()).filter(Boolean))].filter(n => !exist.has(n.toLowerCase()));
     $('#csvp', b).innerHTML = names.length ? `<p>${names.length} classe(s) à créer : ${names.map(n => `<span class="pill">${esc(n)}</span>`).join(' ')}</p><button class="btn p" id="csvgo">Créer ces classes</button>` : '<p class="mut">Aucune nouvelle classe trouvée dans ce fichier.</p>';
-    const go = $('#csvgo', b); go && (go.onclick = async () => { for (const n of names) await W('classes/' + nid(), { name: n, schoolId: curSchool(), teacherUid: S.uid, coTeachers: [], code: mkCode(6), manualIds: [], free: true, createdAt: now(), source: 'csv' }); closeModal(); toast(names.length + ' classe(s) créée(s)'); });
+    const go = $('#csvgo', b); go && (go.onclick = async () => { for (const n of names) await createClass({ name: n, schoolId: curSchool(), teacherUid: S.uid, coTeachers: [], manualIds: [], free: true, createdAt: now(), source: 'csv' }); closeModal(); toast(names.length + ' classe(s) créée(s)'); });
   };
 }
 function shareBox(text) {
@@ -117,7 +130,7 @@ function shareBox(text) {
    <div class="row" style="margin-top:12px"><button class="btn p" id="shc">Copier</button>
    ${u ? `<a class="btn" target="_blank" rel="noopener" href="https://teams.microsoft.com/share?href=${encodeURIComponent(u)}&msgText=${encodeURIComponent(text)}">Partager dans Microsoft Teams</a>
    <a class="btn" target="_blank" rel="noopener" href="https://classroom.google.com/share?url=${encodeURIComponent(u)}&title=${encodeURIComponent(text)}">Partager dans Google Classroom</a>` : ''}</div>
-   <p class="sm mut">Teams et Classroom s'ouvrent dans un nouvel onglet avec un lien vers Abaque ; vos élèves doivent avoir accès à cette page pour l'ouvrir.</p>`);
+   <p class="sm mut">Teams et Classroom s'ouvrent dans un nouvel onglet avec un lien vers Abaque ; vos élèves s'y connectent avec leur propre compte.</p>`);
   $('#shc').onclick = () => copyText($('#shx').value);
 }
 function rewardForm(uid) {
@@ -170,7 +183,7 @@ function resourceForm(id, preset = {}) {
     <div><label for="rs-ch">Chapitre</label><select id="rs-ch"></select></div></div>
     <div><label for="rs-x">Contenu (texte, formules entre $…$)</label><textarea id="rs-x">${esc(r.text)}</textarea></div>
     <div><label for="rs-u">Lien (https://…, par exemple une vidéo)</label><input id="rs-u" value="${esc(r.url)}" placeholder="https://"></div>
-    ${S.assets ? `<div><label for="rs-f">Fichier (image, vidéo, PDF)</label><input type="file" id="rs-f" accept="image/*,video/*,application/pdf">${r.assetId ? '<p class="sm mut">Un fichier est déjà joint ; en choisir un autre le remplace.</p>' : ''}</div>` : '<p class="sm mut">L\'envoi de fichiers demande le niveau Éditeur sur cette page.</p>'}
+    ${S.assets ? `<div><label for="rs-f">Fichier (image, vidéo, PDF)</label><input type="file" id="rs-f" accept="image/*,video/*,application/pdf">${r.assetId ? '<p class="sm mut">Un fichier est déjà joint ; en choisir un autre le remplace.</p>' : ''}</div>` : '<p class="sm mut">L\'envoi de fichiers n\'est pas disponible.</p>'}
     <div><label>Partager avec les classes</label>${myClasses().map(c => `<label class="choice"><input type="checkbox" data-rc="${esc(c.id)}" ${(r.classIds || []).includes(c.id) ? 'checked' : ''}> ${esc(c.name)}</label>`).join('') || '<p class="sm mut">Aucune classe.</p>'}</div>
     <label class="choice"><input type="checkbox" id="rs-p" ${r.private ? 'checked' : ''}> Réservée aux professeurs (les élèves ne la voient que si elle est partagée avec leur classe)</label>
     <div class="row"><button class="btn p" id="rs-ok">Enregistrer</button>${id ? '<button type="button" class="btn r" id="rs-del">Supprimer</button>' : ''}<span class="sm mut" id="rs-st"></span></div></form>`, { wide: true });
@@ -180,11 +193,11 @@ function resourceForm(id, preset = {}) {
     e.preventDefault(); const btn = $('#rs-ok', b); btn.disabled = true;
     const data = { title: $('#rs-t', b).value.trim(), cat: $('#rs-c', b).value, manualId: $('#rs-m', b).value || null, chId: $('#rs-ch', b).value || null, text: $('#rs-x', b).value, url: safeUrl($('#rs-u', b).value) || '', classIds: $$('[data-rc]:checked', b).map(x => x.dataset.rc), private: $('#rs-p', b).checked, owner: r.owner || S.uid, schoolId: r.schoolId || curSchool(), hidden: !!r.hidden, updatedAt: now(), assetId: r.assetId || null, contentType: r.contentType || '' };
     if ($('#rs-u', b).value.trim() && !data.url) { btn.disabled = false; return toast('Le lien doit commencer par https://', 'err'); }
-    const f = $('#rs-f', b) && $('#rs-f', b).files[0];
-    if (f) { $('#rs-st', b).textContent = 'Envoi du fichier…'; try { const a = await S.assets.upload(f); data.assetId = a.id; data.contentType = a.contentType || f.type; } catch (er) { btn.disabled = false; $('#rs-st', b).textContent = ''; return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
-    if (await W('resources/' + (id || nid()), data)) { closeModal(); toast('Ressource enregistrée'); } else btn.disabled = false;
+    const f = $('#rs-f', b) && $('#rs-f', b).files[0], rid = id || nid(), oldAsset = r.assetId;
+    if (f) { $('#rs-st', b).textContent = 'Envoi du fichier…'; try { const a = await S.assets.upload(f, { kind: 'res', resId: rid, onProgress: x => { $('#rs-st', b).textContent = 'Envoi du fichier… ' + Math.round(100 * x) + ' %'; } }); data.assetId = a.id; data.contentType = a.contentType || f.type; } catch (er) { btn.disabled = false; $('#rs-st', b).textContent = ''; return toast('Envoi impossible : ' + (er.message || er.code), 'err'); } }
+    if (await W('resources/' + rid, data)) { if (f && oldAsset) S.assets.delete(oldAsset).catch(() => {}); closeModal(); toast('Ressource enregistrée'); } else btn.disabled = false;
   };
-  const del = $('#rs-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', `Supprimer « ${r.title} » ?`, 'Supprimer', true)) W('resources/' + id, null, 'delete'); });
+  const del = $('#rs-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', `Supprimer « ${r.title} » ?`, 'Supprimer', true)) { if (await W('resources/' + id, null, 'delete') && r.assetId) S.assets.delete(r.assetId).catch(() => {}); closeModal(); } });
 }
 function shareResource(id) {
   const r = S.resources[id];
@@ -250,9 +263,9 @@ function exerciseForm(id, preset = {}) {
     const data = { ...e, type: t, level: +$('#ef-l', b).value, q: $('#ef-q', b).value.trim(), answer: $('#ef-ans', b).value.trim(), choices: kept.map(x => x.c), correct: Math.max(0, kept.findIndex(x => x.k === okk)), expl: $('#ef-x', b).value.trim(), owner: e.owner || S.uid, order: e.order || now() };
     if (t === 'qcm' && kept.length < 2) return toast('Il faut au moins deux propositions.', 'err');
     if (t !== 'qcm' && !data.answer) return toast('Indiquez la réponse.', 'err');
-    if (await W('exercises/' + (id || nid()), data)) { closeModal(); toast('Exercice enregistré'); }
+    if (await saveExercise(id || nid(), data)) { closeModal(); toast('Exercice enregistré'); }
   };
-  const del = $('#ef-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', 'Supprimer cet exercice ?', 'Supprimer', true)) { await W('exercises/' + id, null, 'delete'); closeModal(); } });
+  const del = $('#ef-del', b); del && (del.onclick = async () => { if (await ask('Supprimer', 'Supprimer cet exercice ?', 'Supprimer', true)) { await deleteExercise(id); closeModal(); } });
 }
 
 // ---------- Devoirs, tâches, évaluations ----------
@@ -327,7 +340,10 @@ function taskDetail(tid) {
   $$('[data-adjok]', b).forEach(x => x.onclick = async () => { const u = x.dataset.adjok, v = +$(`[data-adj="${u}"]`, b).value; if (isNaN(v)) return; if (await W('work/' + u, { results: { [tid]: { adjusted: v, adjustedBy: S.uid } } }, 'update')) toast('Résultat modifié'); });
   $$('[data-see]', b).forEach(x => x.onclick = () => { const r = resultOf(x.dataset.see, tid); Object.entries(r.items || {}).forEach(([id, it]) => { S.draft['sv:' + id] = it.a; }); modal(nameOf(x.dataset.see) + ' — ' + t.title, Object.entries(r.items || {}).map(([id, it], i) => exHTML(id, 'sv:' + id, { num: i + 1, result: it.ok, disabled: true, showAnswer: true })).join(''), { wide: true }); });
   $$('[data-rw]', b).forEach(x => x.onclick = () => rewardForm(x.dataset.rw));
-  const sc = $('#td-sc', b); sc && (sc.onclick = async () => { await W('tasks/' + tid, { showCorrection: !t.showCorrection }, 'update'); closeModal(); if (!t.showCorrection) W('msgs/' + nid(), { classId: t.classId, from: S.uid, at: now(), kind: 'corrige', text: `La correction de « ${t.title} » est disponible dans tes résultats.` }); });
+  const sc = $('#td-sc', b); sc && (sc.onclick = async () => { const on = !t.showCorrection; await W('tasks/' + tid, { showCorrection: on }, 'update');
+    // la correction rendue visible ouvre les réponses de ces exercices à la classe
+    for (const x of (t.exIds || [])) if (S.exbase[x] && S.exbase[x].type !== 'carte') await W('answers/' + x, { shared: on ? S.db.arrayUnion(t.classId) : S.db.arrayRemove(t.classId) }, 'update');
+    closeModal(); if (!t.showCorrection) W('msgs/' + nid(), { classId: t.classId, from: S.uid, at: now(), kind: 'corrige', text: `La correction de « ${t.title} » est disponible dans tes résultats.` }); });
   const pdf = $('#td-pdf', b); pdf && (pdf.onclick = () => evalPdf(tid));
   const sk = $('#td-sk', b); sk && (sk.onclick = () => skoreExport(tid));
   $('#td-csv', b).onclick = () => download(`resultats-${t.title.replace(/[^\w-]+/g, '_')}.csv`, toCSV([['Nom', 'Prénom', 'Classe', 'Score', 'Maximum', 'Pourcentage', 'Rendu le'], ...s.mem.map(u => { const p = S.profiles[u], r = resultOf(u, tid); return [p.last, p.first, (S.classes[t.classId] || {}).name, r ? scoreOf(r) : '', r ? r.max : '', r ? pct(scoreOf(r), r.max) : '', r ? new Date(r.at).toLocaleString('fr-BE') : '']; })]));

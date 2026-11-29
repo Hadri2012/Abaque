@@ -78,6 +78,7 @@ view('faire', main => {
     $('#rq').onclick = () => { S.run = null; history.back(); };
     const ok = $('#rok'); ok && (ok.onclick = async () => {
       const g = S.draft['run:' + ad.cur]; if (g === undefined || g === '') return toast('Réponds avant de valider.');
+      ok.disabled = true; await revealAnswers([ad.cur], { [ad.cur]: g });
       const res = checkAnswer(S.exercises[ad.cur], g); R.results[ad.cur] = res; R.answers[ad.cur] = g;
       ad.hist.push({ id: ad.cur, ok: res, lv: ad.level }); ad.seen.push(ad.cur);
       ad.level = Math.max(1, Math.min(3, ad.level + (res ? 1 : -1)));
@@ -96,13 +97,15 @@ view('faire', main => {
   <div class="sheet margin" style="max-width:820px">
     ${t && t.due ? `<p class="sm mut">À rendre pour le ${esc(fmtDT(t.due))}</p>` : ''}
     ${t && t.kind === 'eval' && !R.done ? `<div class="note">Évaluation : une seule tentative. Vérifie tes réponses avant d'envoyer.</div>` : ''}
-    ${R.done ? `<h2>Score : ${score} / ${ids.length} (${pct(score, ids.length)} %)</h2>${t && t.kind === 'eval' && !t.showCorrection ? '<p class="mut">Ton professeur partagera la correction plus tard.</p>' : ''}` : ''}
+    ${R.done ? (t && t.kind === 'eval' && !t.showCorrection ? '<h2>Réponses envoyées</h2><p class="mut">Ton professeur partagera la correction plus tard.</p>' : `<h2>Score : ${score} / ${ids.length} (${pct(score, ids.length)} %)</h2>`) : ''}
     ${ids.map((id, i) => exHTML(id, 'run:' + id, { num: i + 1, result: R.done && (t?.kind !== 'eval' || t.showCorrection) ? R.results[id] : undefined, disabled: locked, showAnswer: showAns, check: R.instant && !R.done })).join('') || '<div class="empty">Aucun exercice dans cette série.</div>'}
     <div class="row" style="margin-top:16px">${!R.done && ids.length ? `<button class="btn p" id="rsend">${t ? 'Envoyer mes réponses' : 'Corriger'}</button>` : `<button class="btn p" id="rend">Terminer</button>`}</div>
   </div>`;
   $('#rq').onclick = () => { S.run = null; history.back(); };
-  $$('[data-check]').forEach(b => b.onclick = () => {
-    const id = b.dataset.check, ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
+  $$('[data-check]').forEach(b => b.onclick = async () => {
+    const id = b.dataset.check; if (S.draft[b.dataset.key] === undefined || S.draft[b.dataset.key] === '') return toast('Réponds avant de vérifier.');
+    await revealAnswers([id], { [id]: S.draft[b.dataset.key] });
+    const ok = checkAnswer(S.exercises[id], S.draft[b.dataset.key]);
     const box = b.closest('.ex'); box.classList.toggle('ok', ok); box.classList.toggle('ko', !ok);
     let fb = box.querySelector('.fb.live'); if (!fb) { fb = document.createElement('div'); fb.className = 'fb live'; box.appendChild(fb); }
     fb.textContent = ok ? 'Juste !' : 'Pas encore : réessaie.';
@@ -110,7 +113,11 @@ view('faire', main => {
   const sd = $('#rsend'); sd && (sd.onclick = async () => {
     const empty = ids.filter(id => S.draft['run:' + id] === undefined || S.draft['run:' + id] === '').length;
     if (empty && !(await ask('Réponses manquantes', `${empty} question(s) sans réponse. Envoyer quand même ?`, 'Envoyer'))) return;
-    ids.forEach(id => { R.answers[id] = S.draft['run:' + id] ?? ''; R.results[id] = checkAnswer(S.exercises[id], R.answers[id]); });
+    sd.disabled = true;
+    ids.forEach(id => { R.answers[id] = S.draft['run:' + id] ?? ''; });
+    // évaluation sans correction visible : les réponses restent fermées, le professeur corrige
+    R.pending = !!(t && t.kind === 'eval' && !t.showCorrection);
+    if (!R.pending) { await revealAnswers(ids, R.answers); ids.forEach(id => { R.results[id] = checkAnswer(S.exercises[id], R.answers[id]); }); }
     await finishRun(); render();
   });
   const en = $('#rend'); en && (en.onclick = () => { S.run = null; setView(t ? 'devoirs' : 'entrainement'); });
@@ -119,10 +126,12 @@ async function finishRun() {
   const R = S.run; R.done = true;
   const ids = R.adaptive ? R.ad.hist.map(h => h.id) : R.ids;
   const items = ids.map(id => ({ id, ok: !!R.results[id] }));
-  await savePractice(items);
+  if (!R.pending) await savePractice(items);
   if (R.taskId) {
     const t = S.tasks[R.taskId] || {};
-    const res = { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
+    const res = R.pending
+      ? { score: null, max: items.length, at: now(), kind: t.kind || '', pending: true, items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? '') }])) }
+      : { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
     if (R.adaptive) res.levels = R.ad.hist.map(h => h.lv);
     const ok = await upsert('work/' + S.uid, { results: { [R.taskId]: res } }, !!S.work[S.uid]);
     if (ok) toast('Réponses envoyées à ton professeur');
@@ -147,11 +156,19 @@ function visibleResources(cat) {
 }
 function openResource(id) {
   const r = S.resources[id]; if (!r) return;
-  const u = safeUrl(r.url), blob = r.assetId ? '/_blob/' + encodeURIComponent(r.assetId) : '';
+  const u = safeUrl(r.url), blob = r.assetId ? 'about:blank' : '';
   const ct = r.contentType || '';
+  // les fichiers sont lus depuis la base (morceaux), puis affichés
+  if (r.assetId && S.assets) setTimeout(async () => {
+    try {
+      const url = await S.assets.url(r.assetId), box = $('#ov .mb'); if (!box) return;
+      box.querySelectorAll('[data-blob]').forEach(el => { if (el.tagName === 'A') el.href = url; else el.src = url; el.hidden = false; });
+      const w = box.querySelector('.blob-wait'); if (w) w.hidden = true;
+    } catch (e) { const w = $('#ov .blob-wait'); if (w) w.textContent = 'Fichier inaccessible : ' + (e.message || e.code); }
+  }, 0);
   modal(r.title || CAT[r.cat], `<p class="row"><span class="pill">${esc(CAT[r.cat] || r.cat)}</span>${r.manualId ? `<span class="pill n">${esc((S.manuals[r.manualId] || {}).title || '')} · ${esc(chTitle(r.manualId, r.chId))}</span>` : ''}</p>
     ${r.text ? `<div class="sheet margin" style="box-shadow:none">${md(r.text)}</div>` : ''}
-    ${blob ? (ct.startsWith('image/') ? `<img src="${blob}" alt="${esc(r.title)}" style="max-width:100%;border-radius:10px">` : ct.startsWith('video/') ? `<video src="${blob}" controls style="width:100%;border-radius:10px"></video>` : `<p><a class="btn" href="${blob}" target="_blank" rel="noopener">Ouvrir le fichier</a></p>`) : ''}
+    ${blob ? `<p class="mut sm blob-wait">Chargement du fichier…</p>` + (ct.startsWith('image/') ? `<img data-blob hidden alt="${esc(r.title)}" style="max-width:100%;border-radius:10px">` : ct.startsWith('video/') ? `<video data-blob hidden controls style="width:100%;border-radius:10px"></video>` : `<p><a class="btn" data-blob hidden target="_blank" rel="noopener">Ouvrir le fichier</a></p>`) : ''}
     ${u ? `<p><a class="btn p" href="${esc(u)}" target="_blank" rel="noopener">Ouvrir ${r.cat === 'video' ? 'la vidéo' : 'le lien'}</a></p><p class="sm mut" style="overflow-wrap:anywhere">${esc(u)}</p>` : ''}`, { wide: true });
 }
 const resList = list => list.length ? `<div class="grid">${list.map(r => `<div class="card click" data-res="${esc(r.id)}"><span class="pill ${r.cat === 'video' ? 'r' : ''}">${esc(CAT[r.cat] || r.cat)}</span><h3 style="margin-top:8px">${esc(r.title)}</h3><p class="sm mut" style="margin:0">${r.manualId ? esc(chTitle(r.manualId, r.chId)) : ''}</p></div>`).join('')}</div>` : '<div class="empty">Rien pour le moment.</div>';
@@ -197,14 +214,15 @@ view('eleve:accueil', main => {
   $('#h-join').onclick = () => promptBox('Rejoindre une classe', 'Code de classe', joinClass);
   $('#h-act').onclick = () => promptBox('Débloquer un manuel', "Code d'activation", activateCode);
 });
-function launchTask(tid) {
+async function launchTask(tid) {
   const t = S.tasks[tid]; if (!t) return;
   const prev = (myWork().results || {})[tid];
-  if (t.kind === 'adaptatif' && prev) return modal(t.title, `<h2>Score : ${esc(prev.adjusted ?? prev.score)} / ${esc(prev.max)}</h2><p class="mut">Parcours adaptatif terminé le ${esc(fmtDT(prev.at))}.</p>${Object.entries(prev.items || {}).map(([id, it], i) => (S.draft['rv:' + id] = it.a, exHTML)(id, 'rv:' + id, { num: i + 1, result: it.ok, disabled: true, showAnswer: true })).join('')}`, { wide: true });
+  if (prev && (t.kind !== 'eval' || t.showCorrection)) await ensureAnswers(Object.keys(prev.items || {}));
+  if (t.kind === 'adaptatif' && prev) return modal(t.title, `<h2>Score : ${esc(prev.adjusted ?? prev.score ?? '…')} / ${esc(prev.max)}</h2><p class="mut">Parcours adaptatif terminé le ${esc(fmtDT(prev.at))}.</p>${Object.entries(prev.items || {}).map(([id, it], i) => (S.draft['rv:' + id] = it.a, exHTML)(id, 'rv:' + id, { num: i + 1, result: it.ok, disabled: true, showAnswer: true })).join('')}`, { wide: true });
   if (t.kind === 'adaptatif') return startRun({ taskId: tid, adaptive: true, manualId: t.manualId, chId: t.chId, n: t.n || 8, done: !!prev });
   const ids = taskExercises(t);
   startRun({ taskId: tid, ids, manualId: t.manualId, chId: t.chId, instant: t.kind !== 'eval' && t.instant });
-  if (prev) { ids.forEach(id => { const it = (prev.items || {})[id]; if (it) { S.draft['run:' + id] = it.a; S.run.answers[id] = it.a; S.run.results[id] = it.ok; } }); S.run.done = true; }
+  if (prev) { ids.forEach(id => { const it = (prev.items || {})[id]; if (it) { S.draft['run:' + id] = it.a; S.run.answers[id] = it.a; S.run.results[id] = it.ok !== undefined ? it.ok : (S.answers[id] ? checkAnswer(S.exercises[id], it.a) : undefined); } }); S.run.done = true; }
 }
 view('eleve:biblio', main => {
   const acc = accessibleManuals(), sch = curSchool();
@@ -222,7 +240,7 @@ view('eleve:devoirs', main => {
   const w = myWork(), tasks = visibleTasks();
   const row = t => { const r = (w.results || {})[t.id]; const late = !r && t.due && t.due < now();
     return `<tr><td><b>${esc(t.title)}</b><div class="sm mut">${esc((S.classes[t.classId] || {}).name || '')}</div></td><td>${esc(KIND[t.kind] || '')}</td><td>${esc(t.due ? fmtDT(t.due) : '—')}</td>
-    <td>${r ? (t.kind === 'eval' && !t.showCorrection ? '<span class="pill g">Envoyé</span>' : `<span class="pill g">${pct(r.adjusted ?? r.score, r.max)} %</span>`) : late ? '<span class="pill r">En retard</span>' : '<span class="pill w">À faire</span>'}</td>
+    <td>${r ? ((t.kind === 'eval' && !t.showCorrection) || (r.adjusted ?? r.score) === null ? '<span class="pill g">Envoyé</span>' : `<span class="pill g">${pct(r.adjusted ?? r.score, r.max)} %</span>`) : late ? '<span class="pill r">En retard</span>' : '<span class="pill w">À faire</span>'}</td>
     <td><button class="btn s ${r ? '' : 'p'}" data-go="${esc(t.id)}">${r ? 'Revoir' : 'Commencer'}</button></td></tr>`; };
   main.innerHTML = `<div class="hd"><h1>Devoirs</h1></div>
   ${tasks.length ? `<div class="sheet"><table class="stack"><thead><tr><th>Tâche</th><th>Type</th><th>Échéance</th><th>Statut</th><th></th></tr></thead><tbody>${tasks.map(row).join('')}</tbody></table></div>` : '<div class="empty">Aucun devoir pour le moment.</div>'}`;
@@ -287,7 +305,7 @@ view('eleve:memorylab', main => {
   <div class="sheet stack"><h2>Mes boîtes</h2><p class="sm mut">Boîte 1 : chaque jour · boîte 6 : tous les mois.</p>
    ${boxes.map((n, i) => `<div><div class="row sm"><span>Boîte ${i + 1}</span><div class="sp"></div><span class="mut">${n}</span></div><div class="bar"><i style="width:${pct(n, pool.length || 1)}%"></i></div></div>`).join('')}
    <p class="sm mut">${pool.length - boxes.reduce((a, b) => a + b, 0)} carte(s) jamais révisée(s).</p></div></div>`;
-  const fl = $('#fl'); fl && (fl.onclick = fl.onkeydown = e => { if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return; M.flip = !M.flip; render(); });
+  const fl = $('#fl'); fl && (fl.onclick = fl.onkeydown = async e => { if (e.type === 'keydown' && !['Enter', ' '].includes(e.key)) return; if (!M.flip && cur && !cur.back) await revealAnswers([cur.id]); M.flip = !M.flip; render(); });
   const go = $('#m-go'); go && (go.onclick = () => { S.mem = { list: due.sort(() => Math.random() - .5).slice(0, 20).map(c => c.id), i: 0, flip: false }; render(); });
   const mm = $('#mm'); mm && (mm.onchange = () => { S.draft.memM = mm.value; render(); });
   const mq = $('#mq'); mq && (mq.onchange = () => W(privPath('prefs'), { ...(S.priv.prefs || {}), memQ: mq.checked }));
@@ -304,7 +322,7 @@ view('eleve:memorylab', main => {
 view('eleve:remediation', main => {
   const w = myWork(), weak = new Map();
   Object.entries(w.practice || {}).forEach(([k, v]) => { if (v.n >= 3 && v.ok / v.n < .6) weak.set(k, { why: `Entraînement : ${v.ok}/${v.n}` }); });
-  Object.entries(w.results || {}).forEach(([tid, r]) => { const t = S.tasks[tid]; if (t && t.manualId && t.chId && r.max && (r.adjusted ?? r.score) / r.max < .6) weak.set(chapKey(t.manualId, t.chId), { why: `${t.title} : ${pct(r.adjusted ?? r.score, r.max)} %` }); });
+  Object.entries(w.results || {}).forEach(([tid, r]) => { const t = S.tasks[tid]; if (t && t.manualId && t.chId && r.max && (r.adjusted ?? r.score) !== null && (r.adjusted ?? r.score) / r.max < .6) weak.set(chapKey(t.manualId, t.chId), { why: `${t.title} : ${pct(r.adjusted ?? r.score, r.max)} %` }); });
   const rtasks = visibleTasks().filter(t => t.kind === 'remediation');
   const rres = visibleResources('remediation');
   main.innerHTML = `<div class="hd"><div><h1>Remédiation</h1><p class="mut" style="margin:0">Les notions à retravailler, d'après tes exercices et tes devoirs.</p></div></div>
@@ -321,7 +339,7 @@ view('eleve:videos', main => { main.innerHTML = `<div class="hd"><h1>Vidéos pé
 view('eleve:resultats', main => {
   const w = myWork(), rows = Object.entries(w.results || {}).filter(([tid]) => S.tasks[tid]).sort((a, b) => b[1].at - a[1].at);
   main.innerHTML = `<div class="hd"><h1>Mes résultats</h1></div>
-  ${rows.length ? `<div class="sheet"><table class="stack"><thead><tr><th>Tâche</th><th>Type</th><th>Date</th><th class="n">Score</th><th></th></tr></thead><tbody>${rows.map(([tid, r]) => { const t = S.tasks[tid]; const hide = t.kind === 'eval' && !t.showCorrection;
+  ${rows.length ? `<div class="sheet"><table class="stack"><thead><tr><th>Tâche</th><th>Type</th><th>Date</th><th class="n">Score</th><th></th></tr></thead><tbody>${rows.map(([tid, r]) => { const t = S.tasks[tid]; const hide = (t.kind === 'eval' && !t.showCorrection) || (r.adjusted ?? r.score) === null;
     return `<tr><td><b>${esc(t.title)}</b></td><td>${esc(KIND[t.kind] || '')}</td><td>${esc(fmtD(r.at))}</td><td class="n">${hide ? '<span class="mut">en attente</span>' : `${esc(r.adjusted ?? r.score)} / ${esc(r.max)}${r.adjusted !== undefined ? ' <span class="pill n">corrigé</span>' : ''}`}</td><td><button class="btn s" data-go="${esc(tid)}">Détail</button></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Aucun résultat pour le moment.</div>'}`;
   $$('[data-go]').forEach(b => b.onclick = () => launchTask(b.dataset.go));
 });
