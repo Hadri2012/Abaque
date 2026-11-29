@@ -109,7 +109,7 @@ function renderSignup(main) {
       ${noSchool ? (adm ? `<div><label for="su-sn">Nom de votre établissement</label><input id="su-sn" required placeholder="Ex. Athénée royal de …"></div>` : '') :
       `<div><label for="su-s">École</label><select id="su-s">${schools.map(([id, s]) => `<option value="${esc(id)}">${esc(s.name)}</option>`).join('')}</select></div>`}
       ${adm ? '' : `<div><label for="su-c">Code de classe (facultatif)</label><input id="su-c" placeholder="Donné par votre professeur" autocomplete="off" style="text-transform:uppercase"></div>`}
-      <label class="choice"><input type="checkbox" id="su-ok" required> J'ai lu la <a href="confidentialite.html" target="_blank" rel="noopener">politique de confidentialité</a> et j'accepte qu'Abaque enregistre mon prénom, mon nom, mon adresse e-mail et mon travail scolaire. <span class="mut sm">(Si tu es mineur, parles-en avec tes parents.)</span></label>
+      <label class="choice"><input type="checkbox" id="su-ok" required> <span>J'ai lu la <a href="confidentialite.html" target="_blank" rel="noopener">politique de confidentialité</a> et j'accepte qu'Abaque enregistre mon prénom, mon nom, mon adresse e-mail et mon travail scolaire. <span class="mut sm">(Si tu es mineur, parles-en avec tes parents.)</span></span></label>
       <div class="row"><button class="btn p" ${noSchool && !adm ? 'disabled' : ''}>Créer mon profil</button><button type="button" class="btn" id="su-ss">Se connecter via Smartschool</button><button type="button" class="btn" id="su-out">Se déconnecter</button></div>
     </form></div>`;
   $('#su-ss').onclick = smartschoolInfo;
