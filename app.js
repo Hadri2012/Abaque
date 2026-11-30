@@ -819,6 +819,9 @@ view('profil', main => {
     ${links.length ? links.map(u => `<div class="row"><b>${esc((p.linkedNames || {})[u] || 'Compte lié')}</b><div class="sp"></div><button class="btn s r" data-unlink="${esc(u)}">Retirer</button></div>`).join('') : '<p class="mut">Aucun compte lié.</p>'}
     <div class="row"><button class="btn" id="lk-gen">Générer un code de liaison</button><button class="btn" id="lk-use">Saisir un code de liaison</button></div>
    </div>
+   ${baseRole() === 'parent' ? `<div class="sheet stack"><h2>Mes enfants</h2>
+    <p class="sm mut">Générez un code et donnez-le à votre enfant : il le saisit dans son profil (rubrique « Mes parents »). Vous verrez ensuite ses résultats dans « Mes enfants ».</p>
+    <div class="row"><button class="btn p" id="pf-kid">Générer un code pour mon enfant</button><a class="btn" href="#enfants">Voir mes enfants</a></div></div>` : ''}
    ${baseRole() === 'eleve' ? `<div class="sheet stack"><h2>Mes parents</h2>
     <p class="sm mut">Un parent peut suivre tes résultats, ta progression, tes récompenses et les messages personnels de tes professeurs. Il te donne un code à saisir ici. Tu peux retirer ce lien quand tu veux.</p>
     ${(p.parentUids || []).map(u => `<div class="row"><b class="sp">${esc((p.parentNames || {})[u] || 'Parent')}</b><button class="btn s r" data-unpar="${esc(u)}">Retirer</button></div>`).join('') || '<p class="mut">Aucun parent lié.</p>'}
@@ -855,6 +858,7 @@ view('profil', main => {
     if (await W('profiles/' + S.uid, { linked: [...new Set([...(p.linked || []), x.uid])], linkedNames: { [x.uid]: String(x.name || '').slice(0, 160) } }, 'update')) toast('Comptes liés');
   });
   $$('[data-unpar]').forEach(b => b.onclick = async () => { if (!(await ask('Retirer ce parent', 'Ce parent ne pourra plus voir tes résultats.', 'Retirer', true))) return; const u = b.dataset.unpar, names = { ...(p.parentNames || {}) }; delete names[u]; W('profiles/' + S.uid, { parentUids: (p.parentUids || []).filter(x => x !== u), parentNames: names }, 'update'); });
+  const pk = $('#pf-kid'); pk && (pk.onclick = parentCode);
   const pu = $('#par-use'); pu && (pu.onclick = () => promptBox('Lier un parent', 'Code donné par ton parent', async v => {
     const d = await S.db.doc('parentcodes/' + await sha(v)).get();
     if (!d.exists || d.data().expires < now()) return toast('Code inconnu ou expiré.', 'err');
@@ -1263,11 +1267,13 @@ view('eleve:enfants', main => {
       <h3>Messages personnels des professeurs</h3>${dm.slice(0, 10).map(m => `<div class="sm"><b>${esc(nameOf(m.from))}</b> <span class="mut">${esc(fmtD(m.at))}</span><p style="margin:2px 0;white-space:pre-wrap">${esc(m.text)}</p></div>`).join('') || '<p class="mut sm">Aucun.</p>'}</div></div></div>`; }).join('')
   : `<div class="empty">Aucun enfant lié. Cliquez sur « Générer un code pour mon enfant », puis votre enfant le saisit dans son profil (rubrique « Mes parents »).</div>`}
   <p class="sm mut">Les notes des évaluations ne s'affichent pas ici : votre enfant les voit dans « Mes résultats » quand son professeur publie la correction.</p>`;
-  $('#kid-code').onclick = async () => {
-    const code = mkCode(8);
-    if (await W('parentcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code pour votre enfant', `<p>Votre enfant saisit ce code dans Abaque : <b>Profil</b> → <b>Mes parents</b> → <b>Saisir un code parent</b>. Il est valable 24 heures.</p><p class="code">${esc(code)}</p>`);
-  };
+  $('#kid-code').onclick = parentCode;
 });
+// le parent génère un code ; l'enfant le saisit dans son profil
+async function parentCode() {
+  const code = mkCode(8);
+  if (await W('parentcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code pour votre enfant', `<p>Votre enfant saisit ce code dans Abaque : <b>Profil</b> → <b>Mes parents</b> → <b>Saisir un code parent</b>. Il est valable 24 heures.</p><p class="code">${esc(code)}</p><button class="btn" id="pc-copy">Copier le code</button>`, { mount: b => { $('#pc-copy', b).onclick = () => copyText(code); } });
+}
 
 // ============================================================
 // Manuel numérique interactif

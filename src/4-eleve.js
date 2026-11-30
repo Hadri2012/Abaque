@@ -377,8 +377,10 @@ view('eleve:enfants', main => {
       <h3>Messages personnels des professeurs</h3>${dm.slice(0, 10).map(m => `<div class="sm"><b>${esc(nameOf(m.from))}</b> <span class="mut">${esc(fmtD(m.at))}</span><p style="margin:2px 0;white-space:pre-wrap">${esc(m.text)}</p></div>`).join('') || '<p class="mut sm">Aucun.</p>'}</div></div></div>`; }).join('')
   : `<div class="empty">Aucun enfant lié. Cliquez sur « Générer un code pour mon enfant », puis votre enfant le saisit dans son profil (rubrique « Mes parents »).</div>`}
   <p class="sm mut">Les notes des évaluations ne s'affichent pas ici : votre enfant les voit dans « Mes résultats » quand son professeur publie la correction.</p>`;
-  $('#kid-code').onclick = async () => {
-    const code = mkCode(8);
-    if (await W('parentcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code pour votre enfant', `<p>Votre enfant saisit ce code dans Abaque : <b>Profil</b> → <b>Mes parents</b> → <b>Saisir un code parent</b>. Il est valable 24 heures.</p><p class="code">${esc(code)}</p>`);
-  };
+  $('#kid-code').onclick = parentCode;
 });
+// le parent génère un code ; l'enfant le saisit dans son profil
+async function parentCode() {
+  const code = mkCode(8);
+  if (await W('parentcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code pour votre enfant', `<p>Votre enfant saisit ce code dans Abaque : <b>Profil</b> → <b>Mes parents</b> → <b>Saisir un code parent</b>. Il est valable 24 heures.</p><p class="code">${esc(code)}</p><button class="btn" id="pc-copy">Copier le code</button>`, { mount: b => { $('#pc-copy', b).onclick = () => copyText(code); } });
+}
