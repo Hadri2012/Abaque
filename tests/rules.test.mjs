@@ -329,3 +329,13 @@ test("amorçage : uids accepté aussi sous forme de texte", async () => {
   await assertSucceeds(setDoc(doc(as('B'), 'roles/B'), { role: 'admin' }));
   await assertFails(setDoc(doc(as('E'), 'roles/E'), { role: 'admin' }));
 });
+test("parent : mêmes droits qu'un élève", async () => {
+  const p = { first: 'Pa', last: 'Rent', color: '#123', schoolIds: ['s1'], curSchool: 's1', classIds: [], teacherUids: [], teachersBy: {}, linked: [], requestedRole: 'parent', consentAt: NOW, createdAt: NOW };
+  await assertSucceeds(setDoc(doc(as('G'), 'profiles/G'), p));
+  await assertSucceeds(claim('G', 'hE', NOW + 100 * DAY));
+  await assertFails(setDoc(doc(as('G'), 'classes/cg'), { name: 'x', teacherUid: 'G', coTeachers: [], manualIds: [] }));
+  await assertFails(getDoc(doc(as('G'), 'answers/x1')));
+  await assertFails(getDoc(doc(as('G'), 'work/E')));
+  await env.withSecurityRulesDisabled(c => setDoc(doc(c.firestore(), 'roles/H'), { role: 'parent' }));
+  await assertFails(setDoc(doc(as('H'), 'tasks/th'), { classId: 'c1', title: 'x' }));
+});

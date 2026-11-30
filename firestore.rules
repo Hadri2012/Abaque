@@ -98,14 +98,14 @@ service cloud.firestore {
         && request.resource.data.first is string && request.resource.data.first.size() <= 80
         && request.resource.data.last is string && request.resource.data.last.size() <= 80
         && request.resource.data.consentAt is number
-        && request.resource.data.requestedRole in [null, 'prof']
+        && request.resource.data.requestedRole in [null, 'prof', 'parent']
         && request.resource.data.classIds is list && request.resource.data.teacherUids is list
         && (request.resource.data.classIds.size() == 0
             || (request.resource.data.classIds.size() == 1 && joinOk(request.resource.data.classIds[0])));
       // l'utilisateur modifie son profil ; ajouter une classe exige son code
       allow update: if signedIn() && me() == u
           && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
-          && request.resource.data.requestedRole in [null, 'prof']
+          && request.resource.data.requestedRole in [null, 'prof', 'parent']
           && unchanged(['createdAt'])
           && (addedTo('classIds').size() == 0
               || (addedTo('classIds').size() == 1 && addedTo('classIds').hasOnly([joinedClass()]) && joinOk(joinedClass())))
@@ -303,8 +303,8 @@ service cloud.firestore {
       function claimMatchesCode(c, x) {
         return x.manualId == c.manualId && x.type == c.type
           && (c.get('expires', null) == null || c.expires > nowMs())
-          // une licence élève ne s'active que sur un compte élève
-          && (c.type == 'prof' || roleOf(me()) == 'eleve' || roleOf(me()) == 'admin')
+          // une licence élève ne s'active que sur un compte élève (ou parent : mêmes droits)
+          && (c.type == 'prof' || roleOf(me()) in ['eleve', 'parent', 'admin'])
           && (c.get('until', null) != null ? x.until == c.until
              : c.get('dur', null) != null ? (x.until is number && x.until > nowMs() && x.until <= nowMs() + maxDur(c.dur))
              : x.until == null);

@@ -105,7 +105,7 @@ function renderSignup(main) {
     <form id="su" class="stack">
       <div class="g2"><div><label for="su-f">Prénom</label><input id="su-f" required maxlength="80" autocomplete="given-name" value="${esc((S.meName || '').split(' ')[0])}"></div>
       <div><label for="su-l">Nom</label><input id="su-l" required maxlength="80" autocomplete="family-name" value="${esc((S.meName || '').split(' ').slice(1).join(' '))}"></div></div>
-      ${adm ? `<div class="note i">Vous êtes inscrit comme <b>administrateur</b> de l'établissement.</div>` : `<div><label>Je suis</label><div class="row"><label class="choice" style="margin:0"><input type="radio" name="su-r" value="eleve" checked> Élève</label><label class="choice" style="margin:0"><input type="radio" name="su-r" value="prof"> Professeur <span class="mut sm">(validé par l'administrateur)</span></label></div></div>`}
+      ${adm ? `<div class="note i">Vous êtes inscrit comme <b>administrateur</b> de l'établissement.</div>` : `<div><label>Je suis</label><div class="row"><label class="choice" style="margin:0"><input type="radio" name="su-r" value="eleve" checked> Élève</label><label class="choice" style="margin:0"><input type="radio" name="su-r" value="parent"> Parent</label><label class="choice" style="margin:0"><input type="radio" name="su-r" value="prof"> Professeur <span class="mut sm">(validé par l'administrateur)</span></label></div></div>`}
       ${noSchool ? (adm ? `<div><label for="su-sn">Nom de votre établissement</label><input id="su-sn" required placeholder="Ex. Athénée royal de …"></div>` : '') :
       `<div><label for="su-s">École</label><select id="su-s">${schools.map(([id, s]) => `<option value="${esc(id)}">${esc(s.name)}</option>`).join('')}</select></div>`}
       ${adm ? '' : `<div><label for="su-c">Code de classe (facultatif)</label><input id="su-c" placeholder="Donné par votre professeur" autocomplete="off" style="text-transform:uppercase"></div>`}
@@ -122,7 +122,7 @@ function renderSignup(main) {
     let sid = $('#su-s') ? $('#su-s').value : null;
     if (!sid && $('#su-sn')) { sid = nid(); if (!await W('schools/' + sid, { name: $('#su-sn').value.trim() || 'Mon école', access: 'ouvert', createdAt: now() })) return; }
     const r = (document.querySelector('[name=su-r]:checked') || {}).value;
-    const prof = { first, last, color: colorFor(S.uid), schoolIds: sid ? [sid] : [], curSchool: sid, classIds: [], teacherUids: [], teachersBy: {}, linked: [], linkedNames: {}, requestedRole: r === 'prof' ? 'prof' : null, consentAt: now(), createdAt: now() };
+    const prof = { first, last, color: colorFor(S.uid), schoolIds: sid ? [sid] : [], curSchool: sid, classIds: [], teacherUids: [], teachersBy: {}, linked: [], linkedNames: {}, requestedRole: r === 'prof' || r === 'parent' ? r : null, consentAt: now(), createdAt: now() };
     const code = $('#su-c') && $('#su-c').value.trim().toUpperCase();
     if (code) {
       const cc = await S.db.doc('classcodes/' + code).get();
@@ -274,8 +274,8 @@ view('profil', main => {
     <form id="pf"><div class="g2"><div><label for="pf-f">Prénom</label><input id="pf-f" value="${esc(p.first)}" required></div><div><label for="pf-l">Nom</label><input id="pf-l" value="${esc(p.last)}" required></div></div>
     <label for="pf-c">Couleur de l'avatar</label><input type="color" id="pf-c" value="${esc(p.color || colorFor(S.uid))}">
     <div class="row" style="margin-top:14px"><button class="btn p">Enregistrer</button></div></form>
-    <p class="sm mut">Rôle : <b>${esc({ admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', attente: 'En attente' }[r] || r)}</b>${p.requestedRole === 'prof' && r === 'eleve' ? ' · demande de rôle professeur envoyée' : ''}</p>
-    ${r === 'eleve' && p.requestedRole !== 'prof' ? `<button class="btn" id="pf-rq">Demander le rôle professeur</button>` : ''}
+    <p class="sm mut">Rôle : <b>${esc({ admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', parent: 'Parent', attente: 'En attente' }[r] || r)}</b>${p.requestedRole === 'prof' && r === 'eleve' ? ' · demande de rôle professeur envoyée' : ''}</p>
+    ${(r === 'eleve' || r === 'parent') && p.requestedRole !== 'prof' ? `<button class="btn" id="pf-rq">Demander le rôle professeur</button>` : ''}
    </div>
    <div class="sheet stack"><h2>Écoles</h2>
     <p class="sm mut">Associez plusieurs établissements, puis basculez de l'un à l'autre dans la barre du haut.</p>

@@ -25,6 +25,8 @@ function baseRole(uid = S.uid) {
   const p = S.profiles[uid]; if (!p) return null;
   const sch = S.schools[p.curSchool];
   if (sch && sch.access === 'validation' && !(r && r.approved)) return 'attente';
+  // parent : choisi à l'inscription, mêmes droits qu'un élève (espace élève)
+  if (p.requestedRole === 'parent') return 'parent';
   return 'eleve';
 }
 function modes() { const r = baseRole(); return r === 'admin' ? ['admin', 'prof', 'eleve'] : r === 'prof' ? ['prof', 'eleve'] : r === 'attente' ? [] : ['eleve']; }

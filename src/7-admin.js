@@ -2,7 +2,7 @@
 // ============================================================
 // Espace administrateur
 // ============================================================
-const ROLE_L = { admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', attente: 'En attente' };
+const ROLE_L = { admin: 'Administrateur', prof: 'Professeur', eleve: 'Élève', parent: 'Parent', attente: 'En attente' };
 // rôle : document roles/ (seul l'administrateur l'écrit) + fiche publique des enseignants
 async function setRole(u, role) {
   if (!(await W('roles/' + u, { role, approved: true, by: S.uid, at: now() }))) return false;
@@ -18,7 +18,7 @@ view('admin:accueil', main => {
   const us = Object.keys(S.profiles), by = r => us.filter(u => baseRole(u) === r).length, pend = pendingList();
   main.innerHTML = `<div class="hd"><div><p class="hand" style="margin:0">Bonjour ${esc(me().first)} !</p><h1>Administration</h1></div></div>
   ${pend.length ? `<div class="note" style="margin-bottom:16px">${pend.length} demande(s) à valider. <a href="#roles">Voir les demandes</a></div>` : ''}
-  <div class="grid">${[['Écoles', Object.keys(S.schools).length, 'ecoles'], ['Élèves', by('eleve'), 'utilisateurs'], ['Professeurs', by('prof'), 'utilisateurs'], ['Administrateurs', by('admin') + (S.isOwner ? 0 : 0), 'utilisateurs'], ['Classes', Object.keys(S.classes).length, 'aclasses'], ['Manuels', Object.keys(S.manuals).length, 'manuels'], ['Exercices', Object.keys(S.exercises).length, 'manuels'], ["Codes d'activation", Object.keys(S.codesecret).length, 'codes']].map(([l, n, h]) => `<a class="card" href="#${h}" style="text-decoration:none;color:inherit"><div class="mut sm">${l}</div><div style="font-size:34px;font-weight:600;line-height:1.1">${n}</div></a>`).join('')}</div>
+  <div class="grid">${[['Écoles', Object.keys(S.schools).length, 'ecoles'], ['Élèves', by('eleve'), 'utilisateurs'], ['Parents', by('parent'), 'utilisateurs'], ['Professeurs', by('prof'), 'utilisateurs'], ['Administrateurs', by('admin') + (S.isOwner ? 0 : 0), 'utilisateurs'], ['Classes', Object.keys(S.classes).length, 'aclasses'], ['Manuels', Object.keys(S.manuals).length, 'manuels'], ['Exercices', Object.keys(S.exercises).length, 'manuels'], ["Codes d'activation", Object.keys(S.codesecret).length, 'codes']].map(([l, n, h]) => `<a class="card" href="#${h}" style="text-decoration:none;color:inherit"><div class="mut sm">${l}</div><div style="font-size:34px;font-weight:600;line-height:1.1">${n}</div></a>`).join('')}</div>
   <div class="sheet margin stack" style="margin-top:18px"><h2>Mise en route</h2><ol>
    <li>Importez vos manuels dans <a href="#manuels">Manuels (import)</a> (texte structuré et, si vous voulez, le PDF du livre).</li>
    <li>Donnez l'adresse du site aux élèves et aux professeurs : chacun crée son compte (adresse e-mail ou Google). Tout nouveau compte est <b>élève</b>.</li>
@@ -39,15 +39,15 @@ view('admin:utilisateurs', main => {
   const f = S.draft.uf || (S.draft.uf = { tab: 'tous', q: '' }), sch = curSchool();
   const list = Object.keys(S.profiles).filter(u => {
     const r = baseRole(u), p = S.profiles[u];
-    if (f.tab === 'prof' && !['prof', 'admin'].includes(r)) return false; if (f.tab === 'eleve' && r !== 'eleve') return false;
+    if (f.tab === 'prof' && !['prof', 'admin'].includes(r)) return false; if (f.tab === 'eleve' && r !== 'eleve') return false; if (f.tab === 'parent' && r !== 'parent') return false;
     if (f.tab === 'ecole' && !(p.schoolIds || []).includes(sch)) return false;
     return !f.q || nameOf(u).toLowerCase().includes(f.q.toLowerCase());
   }).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
   main.innerHTML = `<div class="hd"><h1>Utilisateurs</h1><div class="sp"></div><button class="btn" id="u-csv">Exporter la liste (CSV)</button></div>
-  <div class="row" style="margin-bottom:12px"><div class="tabs" style="margin:0">${[['tous', 'Tous'], ['ecole', "De l'école active"], ['prof', 'Enseignants'], ['eleve', 'Élèves']].map(([k, l]) => `<button class="btn ${f.tab === k ? 'on' : ''}" data-ut="${k}">${l}</button>`).join('')}</div><input id="u-q" placeholder="Rechercher un nom" value="${esc(f.q)}" style="max-width:260px" data-live="1"></div>
+  <div class="row" style="margin-bottom:12px"><div class="tabs" style="margin:0">${[['tous', 'Tous'], ['ecole', "De l'école active"], ['prof', 'Enseignants'], ['eleve', 'Élèves'], ['parent', 'Parents']].map(([k, l]) => `<button class="btn ${f.tab === k ? 'on' : ''}" data-ut="${k}">${l}</button>`).join('')}</div><input id="u-q" placeholder="Rechercher un nom" value="${esc(f.q)}" style="max-width:260px" data-live="1"></div>
   <div class="sheet"><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Écoles</th><th>Classes</th><th>Inscrit le</th><th></th></tr></thead><tbody>${list.map(u => { const p = S.profiles[u], r = baseRole(u), own = u === S.uid && S.isOwner;
     return `<tr><td><div class="row">${avatar(u)}<b>${esc(nameOf(u))}</b>${u === S.uid ? ' <span class="pill n">vous</span>' : ''}</div></td>
-    <td>${own ? '<span class="pill">Propriétaire · administrateur</span>' : `<select data-role="${esc(u)}" style="width:auto">${['eleve', 'prof', 'admin'].map(x => `<option value="${x}" ${r === x ? 'selected' : ''}>${ROLE_L[x]}</option>`).join('')}${r === 'attente' ? '<option selected value="attente">En attente</option>' : ''}</select>`}</td>
+    <td>${own ? '<span class="pill">Propriétaire · administrateur</span>' : `<select data-role="${esc(u)}" style="width:auto">${['eleve', 'parent', 'prof', 'admin'].map(x => `<option value="${x}" ${r === x ? 'selected' : ''}>${ROLE_L[x]}</option>`).join('')}${r === 'attente' ? '<option selected value="attente">En attente</option>' : ''}</select>`}</td>
     <td class="sm">${(p.schoolIds || []).map(s => S.schools[s] ? esc(S.schools[s].name) : '').filter(Boolean).join(', ') || '—'}</td>
     <td class="sm">${(p.classIds || []).map(c => S.classes[c] ? `<span class="pill">${esc(S.classes[c].name)}</span>` : '').join(' ') || '—'}</td>
     <td class="sm">${esc(fmtD(p.createdAt))}</td>
@@ -71,8 +71,8 @@ view('admin:roles', main => {
   const staff = Object.keys(S.profiles).filter(u => ['prof', 'admin'].includes(baseRole(u)));
   main.innerHTML = `<div class="hd"><h1>Rôles et demandes</h1></div>
   <div class="sheet margin stack"><h2>Demandes à valider</h2>${pend.map(u => { const p = S.profiles[u], r = baseRole(u); return `<div class="row">${avatar(u)}<div class="sp"><b>${esc(nameOf(u))}</b><div class="sm mut">${r === 'attente' ? 'Nouvelle inscription' : 'Demande le rôle professeur'} · ${esc(fmtD(p.requestedAt || p.createdAt))}</div></div>
-    ${r === 'attente' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="eleve">Accepter comme élève</button>` : ''}${p.requestedRole === 'prof' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="prof">Accepter comme professeur</button>` : ''}<button class="btn s r" data-no="${esc(u)}">Refuser</button></div>`; }).join('') || '<p class="mut">Aucune demande en attente.</p>'}</div>
-  <div class="sheet stack" style="margin-top:16px"><h2>Équipe pédagogique</h2><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Classes</th><th></th></tr></thead><tbody>${staff.map(u => `<tr><td>${esc(nameOf(u))}</td><td>${esc(ROLE_L[baseRole(u)])}</td><td class="sm">${Object.values(S.classes).filter(c => c.teacherUid === u).map(c => esc(c.name)).join(', ') || '—'}</td><td>${u === S.uid && S.isOwner ? '' : `<select data-role="${esc(u)}" style="width:auto">${['eleve', 'prof', 'admin'].map(x => `<option value="${x}" ${baseRole(u) === x ? 'selected' : ''}>${ROLE_L[x]}</option>`).join('')}</select>`}</td></tr>`).join('')}</tbody></table></div>`;
+    ${r === 'attente' ? (p.requestedRole === 'parent' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="parent">Accepter comme parent</button>` : `<button class="btn s p" data-ok="${esc(u)}" data-r="eleve">Accepter comme élève</button>`) : ''}${p.requestedRole === 'prof' ? `<button class="btn s p" data-ok="${esc(u)}" data-r="prof">Accepter comme professeur</button>` : ''}<button class="btn s r" data-no="${esc(u)}">Refuser</button></div>`; }).join('') || '<p class="mut">Aucune demande en attente.</p>'}</div>
+  <div class="sheet stack" style="margin-top:16px"><h2>Équipe pédagogique</h2><table class="stack"><thead><tr><th>Nom</th><th>Rôle</th><th>Classes</th><th></th></tr></thead><tbody>${staff.map(u => `<tr><td>${esc(nameOf(u))}</td><td>${esc(ROLE_L[baseRole(u)])}</td><td class="sm">${Object.values(S.classes).filter(c => c.teacherUid === u).map(c => esc(c.name)).join(', ') || '—'}</td><td>${u === S.uid && S.isOwner ? '' : `<select data-role="${esc(u)}" style="width:auto">${['eleve', 'parent', 'prof', 'admin'].map(x => `<option value="${x}" ${baseRole(u) === x ? 'selected' : ''}>${ROLE_L[x]}</option>`).join('')}</select>`}</td></tr>`).join('')}</tbody></table></div>`;
   $$('[data-ok]').forEach(b => b.onclick = async () => { const u = b.dataset.ok; if (await setRole(u, b.dataset.r)) { W('profiles/' + u, { requestedRole: null }, 'update'); toast(nameOf(u) + ' : ' + ROLE_L[b.dataset.r]); } });
   $$('[data-no]').forEach(b => b.onclick = async () => { const u = b.dataset.no, r = baseRole(u); if (r === 'attente') { if (await ask('Refuser', `Refuser l'inscription de ${nameOf(u)} ? Son profil sera supprimé.`, 'Refuser', true)) { await W('roles/' + u, null, 'delete'); W('profiles/' + u, null, 'delete'); } } else W('profiles/' + u, { requestedRole: null }, 'update'); });
   $$('[data-role]').forEach(s => s.onchange = () => setRole(s.dataset.role, s.value));
