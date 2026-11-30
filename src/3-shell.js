@@ -72,7 +72,7 @@ function doRender() {
   if (!m) { nav.innerHTML = ''; return renderPending(main); }
   subCodes();
   if (isStaff()) gradePending();
-  const items = NAV[m];
+  const items = m === 'eleve' && baseRole() === 'parent' ? [...NAV.eleve, ['Famille'], ['enfants', 'Mes enfants', 'users']] : NAV[m];
   if (S.view !== 'lecture' && !VIEWS[m + ':' + S.view] && !VIEWS[S.view]) S.view = 'accueil';
   nav.innerHTML = items.map(it => it.length === 1 ? `<div class="grp">${esc(it[0])}</div>` : `<a href="#${it[0]}" class="${S.view === it[0] ? 'on' : ''}" ${S.view === it[0] ? 'aria-current="page"' : ''}>${ico(it[2])}<span>${esc(it[1])}</span></a>`).join('');
   const fn = VIEWS[m + ':' + S.view] || VIEWS[S.view];
@@ -286,6 +286,10 @@ view('profil', main => {
     ${links.length ? links.map(u => `<div class="row"><b>${esc((p.linkedNames || {})[u] || 'Compte lié')}</b><div class="sp"></div><button class="btn s r" data-unlink="${esc(u)}">Retirer</button></div>`).join('') : '<p class="mut">Aucun compte lié.</p>'}
     <div class="row"><button class="btn" id="lk-gen">Générer un code de liaison</button><button class="btn" id="lk-use">Saisir un code de liaison</button></div>
    </div>
+   ${baseRole() === 'eleve' ? `<div class="sheet stack"><h2>Mes parents</h2>
+    <p class="sm mut">Un parent peut suivre tes résultats, ta progression, tes récompenses et les messages personnels de tes professeurs. Il te donne un code à saisir ici. Tu peux retirer ce lien quand tu veux.</p>
+    ${(p.parentUids || []).map(u => `<div class="row"><b class="sp">${esc((p.parentNames || {})[u] || 'Parent')}</b><button class="btn s r" data-unpar="${esc(u)}">Retirer</button></div>`).join('') || '<p class="mut">Aucun parent lié.</p>'}
+    <div class="row"><button class="btn" id="par-use">Saisir un code parent</button></div></div>` : ''}
    <div class="sheet stack"><h2>Mes licences</h2>
     ${licList().map(l => `<div class="row"><b class="sp">${esc(S.manuals[l.mid].title)}</b><span class="pill ${l.type === 'prof' ? 'r' : ''}">${l.type === 'prof' ? (mode() === 'eleve' ? 'Professeur · corrigés seulement' : 'Professeur') : 'Élève'}</span><span class="pill ${l.ok ? 'g' : 'n'}">${l.ok ? (l.until ? "jusqu'au " + esc(new Date(l.until).toLocaleDateString('fr-BE')) : 'sans limite') : 'expirée'}</span></div>`).join('') || '<p class="mut">Aucune licence activée.</p>'}
     <button class="btn" id="pf-act2">Activer une licence</button></div>
@@ -317,6 +321,14 @@ view('profil', main => {
     const x = d.data(); if (x.uid === S.uid) return toast("C'est le code de ce compte-ci.", 'err');
     if (await W('profiles/' + S.uid, { linked: [...new Set([...(p.linked || []), x.uid])], linkedNames: { [x.uid]: String(x.name || '').slice(0, 160) } }, 'update')) toast('Comptes liés');
   });
+  $$('[data-unpar]').forEach(b => b.onclick = async () => { if (!(await ask('Retirer ce parent', 'Ce parent ne pourra plus voir tes résultats.', 'Retirer', true))) return; const u = b.dataset.unpar, names = { ...(p.parentNames || {}) }; delete names[u]; W('profiles/' + S.uid, { parentUids: (p.parentUids || []).filter(x => x !== u), parentNames: names }, 'update'); });
+  const pu = $('#par-use'); pu && (pu.onclick = () => promptBox('Lier un parent', 'Code donné par ton parent', async v => {
+    const d = await S.db.doc('parentcodes/' + await sha(v)).get();
+    if (!d.exists || d.data().expires < now()) return toast('Code inconnu ou expiré.', 'err');
+    const x = d.data(); if (x.uid === S.uid) return toast("C'est ton propre code.", 'err');
+    if (!(await ask('Lier ce parent', `${x.name || 'Ce parent'} pourra voir tes résultats, ta progression, tes récompenses et les messages personnels de tes professeurs. Continuer ?`, 'Lier'))) return;
+    if (await W('profiles/' + S.uid, { parentUids: [...new Set([...(p.parentUids || []), x.uid])], parentNames: { [x.uid]: String(x.name || '').slice(0, 160) } }, 'update')) toast('Parent lié');
+  }));
   $('#pf-join').onclick = () => promptBox('Rejoindre une classe', 'Code de classe', joinClass);
   $('#pf-act').onclick = $('#pf-act2').onclick = () => promptBox("Activer une licence", "Code d'activation", activateCode);
   $('#pf-ss').onclick = smartschoolInfo;

@@ -130,8 +130,8 @@ async function finishRun() {
   if (R.taskId) {
     const t = S.tasks[R.taskId] || {};
     const res = R.pending
-      ? { score: null, max: items.length, at: now(), kind: t.kind || '', pending: true, items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? '') }])) }
-      : { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
+      ? { score: null, max: items.length, at: now(), kind: t.kind || '', title: t.title || '', pending: true, items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? '') }])) }
+      : { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', title: t.title || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
     if (R.adaptive) res.levels = R.ad.hist.map(h => h.lv);
     const ok = await upsert('work/' + S.uid, { results: { [R.taskId]: res } }, !!S.work[S.uid]);
     if (ok) toast('Réponses envoyées à ton professeur');
@@ -357,4 +357,28 @@ view('eleve:messages', main => {
   const list = studentMessages();
   main.innerHTML = `<div class="hd"><h1>Messages</h1></div><div class="stack" style="max-width:820px">${list.map(msgHTML).join('') || '<div class="empty">Aucun message.</div>'}</div>`;
   bindRes(main); $$('[data-openm]').forEach(b => b.onclick = () => openReader(b.dataset.openm));
+});
+
+// ============================================================
+// Espace parent : suivi des enfants liés
+// ============================================================
+view('eleve:enfants', main => {
+  const kids = Object.keys((S.parts.profiles || {}).kids || {}).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  main.innerHTML = `<div class="hd"><div><h1>Mes enfants</h1><p class="mut" style="margin:0">Résultats, progression, récompenses et messages personnels des professeurs.</p></div><div class="sp"></div><button class="btn p" id="kid-code">Générer un code pour mon enfant</button></div>
+  ${kids.length ? kids.map(u => { const w = S.work[u] || {};
+    const res = Object.entries(w.results || {}).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+    const pr = Object.entries(w.practice || {}).filter(([k]) => S.manuals[k.split('|')[0]]);
+    const dm = Object.values(w.dm || {}).sort((a, b) => b.at - a.at);
+    return `<div class="sheet margin stack" style="margin-bottom:16px"><div class="row">${avatar(u)}<h2 class="sp" style="margin:0">${esc(nameOf(u))}</h2></div>
+    <div class="g2"><div><h3>Devoirs et évaluations</h3>${res.map(([tid, r]) => { const t = S.tasks[tid] || {}, sc = r.adjusted ?? r.score, ev = (r.kind || t.kind) === 'eval';
+      return `<div class="row sm"><span class="sp">${esc(t.title || r.title || 'Devoir')} <span class="mut">· ${esc(fmtD(r.at))}</span></span><b>${ev ? '<span class="pill n">évaluation rendue</span>' : sc === null || sc === undefined ? '<span class="pill n">en correction</span>' : esc(sc) + ' / ' + esc(r.max)}</b></div>`; }).join('') || '<p class="mut sm">Aucun devoir rendu.</p>'}
+      <h3>Récompenses</h3><p>${Object.values(w.rewards || {}).map(r => `<span class="pill w">${esc(r.label)}</span> `).join('') || '<span class="mut sm">Aucune.</span>'}</p></div>
+     <div><h3>Entraînement</h3>${pr.map(([k, v]) => { const [m, c] = k.split('|'); return `<div class="sm"><div class="row"><span class="sp">${esc(chTitle(m, c))}</span><span>${v.ok}/${v.n}</span></div><div class="bar"><i style="width:${pct(v.ok, v.n)}%"></i></div></div>`; }).join('') || '<p class="mut sm">Pas encore d\'entraînement.</p>'}
+      <h3>Messages personnels des professeurs</h3>${dm.slice(0, 10).map(m => `<div class="sm"><b>${esc(nameOf(m.from))}</b> <span class="mut">${esc(fmtD(m.at))}</span><p style="margin:2px 0;white-space:pre-wrap">${esc(m.text)}</p></div>`).join('') || '<p class="mut sm">Aucun.</p>'}</div></div></div>`; }).join('')
+  : `<div class="empty">Aucun enfant lié. Cliquez sur « Générer un code pour mon enfant », puis votre enfant le saisit dans son profil (rubrique « Mes parents »).</div>`}
+  <p class="sm mut">Les notes des évaluations ne s'affichent pas ici : votre enfant les voit dans « Mes résultats » quand son professeur publie la correction.</p>`;
+  $('#kid-code').onclick = async () => {
+    const code = mkCode(8);
+    if (await W('parentcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code pour votre enfant', `<p>Votre enfant saisit ce code dans Abaque : <b>Profil</b> → <b>Mes parents</b> → <b>Saisir un code parent</b>. Il est valable 24 heures.</p><p class="code">${esc(code)}</p>`);
+  };
 });

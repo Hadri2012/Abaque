@@ -8,7 +8,6 @@ service cloud.firestore {
   match /databases/{database}/documents {
 
     // ---------- Fonctions communes ----------
-    function db() { return /databases/$(database)/documents; }
     function signedIn() { return request.auth != null && request.auth.token.email_verified == true; }
     function me() { return request.auth.uid; }
     function nowMs() { return request.time.toMillis(); }
@@ -52,7 +51,6 @@ service cloud.firestore {
     function unchanged(keys) { return !request.resource.data.diff(resource.data).affectedKeys().hasAny(keys); }
     function onlyChanges(keys) { return request.resource.data.diff(resource.data).affectedKeys().hasOnly(keys); }
     function addedTo(field) { return request.resource.data[field].toSet().difference(resource.data[field].toSet()); }
-    function validTime(t) { return t is int || t is float; }
 
     // ---------- Configuration : premier administrateur ----------
     // Le document config/admins { uids: ["..."] } se crée à la main dans la console Firebase.
@@ -92,9 +90,11 @@ service cloud.firestore {
     // ---------- Profils ----------
     // Le profil ne contient ni rôle ni licence : ils sont dans roles/ et licenses/.
     match /profiles/{u} {
-      allow read: if signedIn() && (me() == u || isAdmin() || me() in resource.data.get('teacherUids', []));
+      allow read: if signedIn() && (me() == u || isAdmin() || me() in resource.data.get('teacherUids', [])
+        // parent lié : c'est l'enfant qui a ajouté ce parent dans son propre profil
+        || me() in resource.data.get('parentUids', []));
       allow create: if signedIn() && me() == u
-        && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
+        && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'parentUids', 'parentNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
         && request.resource.data.first is string && request.resource.data.first.size() <= 80
         && request.resource.data.last is string && request.resource.data.last.size() <= 80
         && request.resource.data.consentAt is number
@@ -104,7 +104,7 @@ service cloud.firestore {
             || (request.resource.data.classIds.size() == 1 && joinOk(request.resource.data.classIds[0])));
       // l'utilisateur modifie son profil ; ajouter une classe exige son code
       allow update: if signedIn() && me() == u
-          && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
+          && request.resource.data.keys().hasOnly(['first', 'last', 'color', 'schoolIds', 'curSchool', 'classIds', 'teacherUids', 'teachersBy', 'linked', 'linkedNames', 'parentUids', 'parentNames', 'requestedRole', 'requestedAt', 'consentAt', 'createdAt', 'joinCode'])
           && request.resource.data.requestedRole in [null, 'prof', 'parent']
           && unchanged(['createdAt'])
           && (addedTo('classIds').size() == 0
@@ -199,7 +199,8 @@ service cloud.firestore {
 
     // ---------- Travail de l'élève : entraînement, résultats, messages perso, récompenses ----------
     match /work/{u} {
-      allow read: if signedIn() && (me() == u || isAdmin() || me() in resource.data.get('teacherUids', []));
+      allow read: if signedIn() && (me() == u || isAdmin() || me() in resource.data.get('teacherUids', [])
+        || (exists(profPath(u)) && me() in get(profPath(u)).data.get('parentUids', [])));
       allow create: if signedIn() && ((me() == u && !('dm' in request.resource.data) && !('rewards' in request.resource.data) && studentResultsOk())
         || (isStaff() && me() in request.resource.data.teacherUids));
       // l'élève ajoute un résultat mais ne modifie jamais un résultat déjà envoyé
@@ -328,6 +329,15 @@ service cloud.firestore {
         && (request.resource.data.until == getAfter(/databases/$(database)/documents/claims/$(request.resource.data.h)).data.until
             || (resource != null && request.resource.data.until == resource.data.until));
       allow delete: if isAdmin() || (signedIn() && resource.data.uid == me());
+    }
+
+    // ---------- Codes parent : le parent crée le code, l'enfant le saisit ----------
+    match /parentcodes/{h} {
+      allow get: if signedIn();
+      allow list: if false;
+      allow create, update: if signedIn() && request.resource.data.uid == me()
+        && request.resource.data.keys().hasOnly(['uid', 'name', 'expires']);
+      allow delete: if signedIn() && (resource.data.uid == me() || isAdmin());
     }
 
     // ---------- Codes de liaison entre comptes ----------

@@ -339,3 +339,25 @@ test("parent : mêmes droits qu'un élève", async () => {
   await env.withSecurityRulesDisabled(c => setDoc(doc(c.firestore(), 'roles/H'), { role: 'parent' }));
   await assertFails(setDoc(doc(as('H'), 'tasks/th'), { classId: 'c1', title: 'x' }));
 });
+test("lien parent-enfant : seul l'enfant ouvre l'accès, en lecture seule", async () => {
+  await assertSucceeds(setDoc(doc(as('G'), 'parentcodes/hg'), { uid: 'G', name: 'Parent G', expires: NOW + DAY }));
+  await assertFails(getDocs(collection(as('E'), 'parentcodes')));
+  await assertSucceeds(getDoc(doc(as('E'), 'parentcodes/hg')));
+  // avant le lien : rien
+  await assertFails(getDoc(doc(as('G'), 'profiles/E')));
+  await assertFails(getDoc(doc(as('G'), 'work/E')));
+  // un parent ne peut pas s'ajouter lui-même au profil de l'enfant
+  await assertFails(setDoc(doc(as('G'), 'profiles/E'), { parentUids: ['G'] }, { merge: true }));
+  // l'enfant ajoute le parent
+  await assertSucceeds(setDoc(doc(as('E'), 'profiles/E'), { parentUids: ['G'], parentNames: { G: 'Parent G' } }, { merge: true }));
+  await assertSucceeds(getDoc(doc(as('G'), 'profiles/E')));
+  await assertSucceeds(getDoc(doc(as('G'), 'work/E')));
+  await assertSucceeds(getDocs(query(collection(as('G'), 'profiles'), where('parentUids', 'array-contains', 'G'))));
+  // lecture seule ; pas d'accès aux autres enfants, aux notes privées ni aux devoirs de la classe
+  await assertFails(setDoc(doc(as('G'), 'work/E'), { results: { t1: { adjusted: 5 } } }, { merge: true }));
+  await assertFails(getDoc(doc(as('G'), 'work/F')));
+  await assertFails(getDoc(doc(as('G'), 'data/users/E/notes')));
+  // l'enfant retire le parent
+  await assertSucceeds(setDoc(doc(as('E'), 'profiles/E'), { parentUids: [] }, { merge: true }));
+  await assertFails(getDoc(doc(as('G'), 'work/E')));
+});

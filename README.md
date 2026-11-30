@@ -119,6 +119,7 @@ Pour ajouter un autre administrateur plus tard : dans Abaque, **Utilisateurs** �
 ### 8. Utilisation
 
 - Tout nouveau compte est **élève**. Un professeur coche « Professeur » à l'inscription ; un administrateur valide sa demande dans **Rôles et demandes**.
+- **Parents** : un parent coche « Parent » à l'inscription (mêmes droits qu'un élève, sans validation). Dans « Mes enfants », il génère un code valable 24 heures ; l'enfant le saisit dans **Profil → Mes parents**. Le parent voit alors, en lecture seule, les résultats des devoirs, l'entraînement, les récompenses et les messages personnels des professeurs de cet enfant ; pas les notes des évaluations, ni les notes et annotations privées. L'enfant peut retirer le lien à tout moment.
 - L'administrateur importe les manuels (**Manuels (import)** : texte structuré, ou PDF élève + PDF corrigé) et crée les **codes d'activation**.
 - Le professeur crée ses classes ; les élèves les rejoignent avec le **code de classe**.
 
@@ -162,7 +163,7 @@ Sources : [tarifs Firebase](https://firebase.google.com/pricing), [FAQ Cloud Sto
 
 ## Ce qui n'a pas pu être fait ou vérifié (honnêtement)
 
-1. **Testé seulement avec les émulateurs Firebase**, pas avec un vrai projet Firebase : les 33 tests des règles passent, et un scénario complet a été joué dans un navigateur (administrateur, professeur, élève, import texte et PDF, devoir, évaluation, licences, partage du corrigé, déconnexion). La connexion **Google**, l'envoi réel des **e-mails** de vérification et la publication sur GitHub Pages n'ont pas été testés.
+1. **Testé seulement avec les émulateurs Firebase**, pas avec un vrai projet Firebase : les tests des règles passent, et un scénario complet a été joué dans un navigateur (administrateur, professeur, élève, import texte et PDF, devoir, évaluation, licences, partage du corrigé, déconnexion). La connexion **Google**, l'envoi réel des **e-mails** de vérification et la publication sur GitHub Pages n'ont pas été testés.
 2. **Score des devoirs calculé dans le navigateur** de l'élève : un élève qui contourne l'interface pourrait envoyer un faux score (il ne peut pas le modifier après l'envoi). Le professeur voit les réponses données et peut **modifier le résultat**. Seule une Cloud Function (forfait Blaze) supprimerait ce risque.
 3. Après sa première tentative sur un exercice, un élève peut relire sa réponse attendue. Si le même exercice revient plus tard dans une évaluation, il la connaît déjà (c'était déjà le cas dans la version d'origine).
 4. Les **énoncés** des exercices et les ressources marquées « publiques » sont lisibles par tout compte connecté (pas les réponses).
@@ -181,3 +182,4 @@ Ceci n'est pas un avis juridique.
 - L'**âge** à partir duquel un élève peut consentir seul à l'inscription, et la manière d'informer les parents.
 - Le recours à Google (Firebase) comme hébergeur des données d'élèves mineurs, et la région choisie.
 - Qui reçoit le rôle administrateur, et la procédure de suppression des comptes en fin de scolarité.
+- Le lien parent-enfant : c'est l'élève qui l'accepte en saisissant le code ; Abaque ne vérifie pas que la personne est réellement son parent. À l'inverse, un parent ne peut pas suivre son enfant sans son accord dans l'application.

@@ -167,8 +167,13 @@ function syncSubs() {
     mids.forEach(mid => { if (licP.includes(mid)) return; add('al:' + mid, () => { ensureGrant(mid).then(() => subQ('al:' + mid, db.collection('answers').where('manualId', '==', mid), 'answers')); }); });
     add('aown', () => subQ('aown', db.collection('answers').where('owner', '==', S.uid), 'answers'));
   }
+  // parent : profils des enfants liés, puis leur dossier de travail
+  if (p.requestedRole === 'parent' || role === 'parent') {
+    add('kids', () => subQ('kids', db.collection('profiles').where('parentUids', 'array-contains', S.uid), 'profiles', 'kids', syncSubs));
+    Object.keys((S.parts.profiles || {}).kids || {}).forEach(u => add('kw:' + u, () => subD('kw:' + u, db.doc('work/' + u), 'work', 'k:' + u)));
+  }
   for (const [k, fn] of want) if (!S.sub[k]) fn();
-  for (const k of Object.keys(S.sub)) if (/^(cls|tk|ms|an|rs|as|al|rc):/.test(k) && !want.has(k)) unsub(k);
+  for (const k of Object.keys(S.sub)) if (/^(cls|tk|ms|an|rs|as|al|rc|kw):/.test(k) && !want.has(k)) unsub(k);
 }
 
 // accès à un manuel par une classe : on déclare la classe (les règles la revérifient à chaque lecture)

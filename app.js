@@ -374,8 +374,13 @@ function syncSubs() {
     mids.forEach(mid => { if (licP.includes(mid)) return; add('al:' + mid, () => { ensureGrant(mid).then(() => subQ('al:' + mid, db.collection('answers').where('manualId', '==', mid), 'answers')); }); });
     add('aown', () => subQ('aown', db.collection('answers').where('owner', '==', S.uid), 'answers'));
   }
+  // parent : profils des enfants liés, puis leur dossier de travail
+  if (p.requestedRole === 'parent' || role === 'parent') {
+    add('kids', () => subQ('kids', db.collection('profiles').where('parentUids', 'array-contains', S.uid), 'profiles', 'kids', syncSubs));
+    Object.keys((S.parts.profiles || {}).kids || {}).forEach(u => add('kw:' + u, () => subD('kw:' + u, db.doc('work/' + u), 'work', 'k:' + u)));
+  }
   for (const [k, fn] of want) if (!S.sub[k]) fn();
-  for (const k of Object.keys(S.sub)) if (/^(cls|tk|ms|an|rs|as|al|rc):/.test(k) && !want.has(k)) unsub(k);
+  for (const k of Object.keys(S.sub)) if (/^(cls|tk|ms|an|rs|as|al|rc|kw):/.test(k) && !want.has(k)) unsub(k);
 }
 
 // accès à un manuel par une classe : on déclare la classe (les règles la revérifient à chaque lecture)
@@ -600,7 +605,7 @@ function doRender() {
   if (!m) { nav.innerHTML = ''; return renderPending(main); }
   subCodes();
   if (isStaff()) gradePending();
-  const items = NAV[m];
+  const items = m === 'eleve' && baseRole() === 'parent' ? [...NAV.eleve, ['Famille'], ['enfants', 'Mes enfants', 'users']] : NAV[m];
   if (S.view !== 'lecture' && !VIEWS[m + ':' + S.view] && !VIEWS[S.view]) S.view = 'accueil';
   nav.innerHTML = items.map(it => it.length === 1 ? `<div class="grp">${esc(it[0])}</div>` : `<a href="#${it[0]}" class="${S.view === it[0] ? 'on' : ''}" ${S.view === it[0] ? 'aria-current="page"' : ''}>${ico(it[2])}<span>${esc(it[1])}</span></a>`).join('');
   const fn = VIEWS[m + ':' + S.view] || VIEWS[S.view];
@@ -814,6 +819,10 @@ view('profil', main => {
     ${links.length ? links.map(u => `<div class="row"><b>${esc((p.linkedNames || {})[u] || 'Compte lié')}</b><div class="sp"></div><button class="btn s r" data-unlink="${esc(u)}">Retirer</button></div>`).join('') : '<p class="mut">Aucun compte lié.</p>'}
     <div class="row"><button class="btn" id="lk-gen">Générer un code de liaison</button><button class="btn" id="lk-use">Saisir un code de liaison</button></div>
    </div>
+   ${baseRole() === 'eleve' ? `<div class="sheet stack"><h2>Mes parents</h2>
+    <p class="sm mut">Un parent peut suivre tes résultats, ta progression, tes récompenses et les messages personnels de tes professeurs. Il te donne un code à saisir ici. Tu peux retirer ce lien quand tu veux.</p>
+    ${(p.parentUids || []).map(u => `<div class="row"><b class="sp">${esc((p.parentNames || {})[u] || 'Parent')}</b><button class="btn s r" data-unpar="${esc(u)}">Retirer</button></div>`).join('') || '<p class="mut">Aucun parent lié.</p>'}
+    <div class="row"><button class="btn" id="par-use">Saisir un code parent</button></div></div>` : ''}
    <div class="sheet stack"><h2>Mes licences</h2>
     ${licList().map(l => `<div class="row"><b class="sp">${esc(S.manuals[l.mid].title)}</b><span class="pill ${l.type === 'prof' ? 'r' : ''}">${l.type === 'prof' ? (mode() === 'eleve' ? 'Professeur · corrigés seulement' : 'Professeur') : 'Élève'}</span><span class="pill ${l.ok ? 'g' : 'n'}">${l.ok ? (l.until ? "jusqu'au " + esc(new Date(l.until).toLocaleDateString('fr-BE')) : 'sans limite') : 'expirée'}</span></div>`).join('') || '<p class="mut">Aucune licence activée.</p>'}
     <button class="btn" id="pf-act2">Activer une licence</button></div>
@@ -845,6 +854,14 @@ view('profil', main => {
     const x = d.data(); if (x.uid === S.uid) return toast("C'est le code de ce compte-ci.", 'err');
     if (await W('profiles/' + S.uid, { linked: [...new Set([...(p.linked || []), x.uid])], linkedNames: { [x.uid]: String(x.name || '').slice(0, 160) } }, 'update')) toast('Comptes liés');
   });
+  $$('[data-unpar]').forEach(b => b.onclick = async () => { if (!(await ask('Retirer ce parent', 'Ce parent ne pourra plus voir tes résultats.', 'Retirer', true))) return; const u = b.dataset.unpar, names = { ...(p.parentNames || {}) }; delete names[u]; W('profiles/' + S.uid, { parentUids: (p.parentUids || []).filter(x => x !== u), parentNames: names }, 'update'); });
+  const pu = $('#par-use'); pu && (pu.onclick = () => promptBox('Lier un parent', 'Code donné par ton parent', async v => {
+    const d = await S.db.doc('parentcodes/' + await sha(v)).get();
+    if (!d.exists || d.data().expires < now()) return toast('Code inconnu ou expiré.', 'err');
+    const x = d.data(); if (x.uid === S.uid) return toast("C'est ton propre code.", 'err');
+    if (!(await ask('Lier ce parent', `${x.name || 'Ce parent'} pourra voir tes résultats, ta progression, tes récompenses et les messages personnels de tes professeurs. Continuer ?`, 'Lier'))) return;
+    if (await W('profiles/' + S.uid, { parentUids: [...new Set([...(p.parentUids || []), x.uid])], parentNames: { [x.uid]: String(x.name || '').slice(0, 160) } }, 'update')) toast('Parent lié');
+  }));
   $('#pf-join').onclick = () => promptBox('Rejoindre une classe', 'Code de classe', joinClass);
   $('#pf-act').onclick = $('#pf-act2').onclick = () => promptBox("Activer une licence", "Code d'activation", activateCode);
   $('#pf-ss').onclick = smartschoolInfo;
@@ -999,8 +1016,8 @@ async function finishRun() {
   if (R.taskId) {
     const t = S.tasks[R.taskId] || {};
     const res = R.pending
-      ? { score: null, max: items.length, at: now(), kind: t.kind || '', pending: true, items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? '') }])) }
-      : { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
+      ? { score: null, max: items.length, at: now(), kind: t.kind || '', title: t.title || '', pending: true, items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? '') }])) }
+      : { score: items.filter(x => x.ok).length, max: items.length, at: now(), kind: t.kind || '', title: t.title || '', items: Object.fromEntries(ids.map(id => [id, { a: String(R.answers[id] ?? ''), ok: !!R.results[id] }])) };
     if (R.adaptive) res.levels = R.ad.hist.map(h => h.lv);
     const ok = await upsert('work/' + S.uid, { results: { [R.taskId]: res } }, !!S.work[S.uid]);
     if (ok) toast('Réponses envoyées à ton professeur');
@@ -1226,6 +1243,30 @@ view('eleve:messages', main => {
   const list = studentMessages();
   main.innerHTML = `<div class="hd"><h1>Messages</h1></div><div class="stack" style="max-width:820px">${list.map(msgHTML).join('') || '<div class="empty">Aucun message.</div>'}</div>`;
   bindRes(main); $$('[data-openm]').forEach(b => b.onclick = () => openReader(b.dataset.openm));
+});
+
+// ============================================================
+// Espace parent : suivi des enfants liés
+// ============================================================
+view('eleve:enfants', main => {
+  const kids = Object.keys((S.parts.profiles || {}).kids || {}).sort((a, b) => nameOf(a).localeCompare(nameOf(b)));
+  main.innerHTML = `<div class="hd"><div><h1>Mes enfants</h1><p class="mut" style="margin:0">Résultats, progression, récompenses et messages personnels des professeurs.</p></div><div class="sp"></div><button class="btn p" id="kid-code">Générer un code pour mon enfant</button></div>
+  ${kids.length ? kids.map(u => { const w = S.work[u] || {};
+    const res = Object.entries(w.results || {}).sort((a, b) => (b[1].at || 0) - (a[1].at || 0));
+    const pr = Object.entries(w.practice || {}).filter(([k]) => S.manuals[k.split('|')[0]]);
+    const dm = Object.values(w.dm || {}).sort((a, b) => b.at - a.at);
+    return `<div class="sheet margin stack" style="margin-bottom:16px"><div class="row">${avatar(u)}<h2 class="sp" style="margin:0">${esc(nameOf(u))}</h2></div>
+    <div class="g2"><div><h3>Devoirs et évaluations</h3>${res.map(([tid, r]) => { const t = S.tasks[tid] || {}, sc = r.adjusted ?? r.score, ev = (r.kind || t.kind) === 'eval';
+      return `<div class="row sm"><span class="sp">${esc(t.title || r.title || 'Devoir')} <span class="mut">· ${esc(fmtD(r.at))}</span></span><b>${ev ? '<span class="pill n">évaluation rendue</span>' : sc === null || sc === undefined ? '<span class="pill n">en correction</span>' : esc(sc) + ' / ' + esc(r.max)}</b></div>`; }).join('') || '<p class="mut sm">Aucun devoir rendu.</p>'}
+      <h3>Récompenses</h3><p>${Object.values(w.rewards || {}).map(r => `<span class="pill w">${esc(r.label)}</span> `).join('') || '<span class="mut sm">Aucune.</span>'}</p></div>
+     <div><h3>Entraînement</h3>${pr.map(([k, v]) => { const [m, c] = k.split('|'); return `<div class="sm"><div class="row"><span class="sp">${esc(chTitle(m, c))}</span><span>${v.ok}/${v.n}</span></div><div class="bar"><i style="width:${pct(v.ok, v.n)}%"></i></div></div>`; }).join('') || '<p class="mut sm">Pas encore d\'entraînement.</p>'}
+      <h3>Messages personnels des professeurs</h3>${dm.slice(0, 10).map(m => `<div class="sm"><b>${esc(nameOf(m.from))}</b> <span class="mut">${esc(fmtD(m.at))}</span><p style="margin:2px 0;white-space:pre-wrap">${esc(m.text)}</p></div>`).join('') || '<p class="mut sm">Aucun.</p>'}</div></div></div>`; }).join('')
+  : `<div class="empty">Aucun enfant lié. Cliquez sur « Générer un code pour mon enfant », puis votre enfant le saisit dans son profil (rubrique « Mes parents »).</div>`}
+  <p class="sm mut">Les notes des évaluations ne s'affichent pas ici : votre enfant les voit dans « Mes résultats » quand son professeur publie la correction.</p>`;
+  $('#kid-code').onclick = async () => {
+    const code = mkCode(8);
+    if (await W('parentcodes/' + await sha(code), { uid: S.uid, name: nameOf(S.uid), expires: now() + DAY })) modal('Code pour votre enfant', `<p>Votre enfant saisit ce code dans Abaque : <b>Profil</b> → <b>Mes parents</b> → <b>Saisir un code parent</b>. Il est valable 24 heures.</p><p class="code">${esc(code)}</p>`);
+  };
 });
 
 // ============================================================
