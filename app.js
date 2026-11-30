@@ -433,7 +433,9 @@ async function boot() {
     let rs = await db.doc('roles/' + S.uid).get();
     if (!rs.exists) {
       const ca = await db.doc('config/admins').get();
-      if (ca.exists && (ca.data().uids || []).includes(S.uid)) { await db.doc('roles/' + S.uid).set({ role: 'admin', approved: true, by: S.uid, at: now() }); rs = await db.doc('roles/' + S.uid).get(); }
+      const ids = ca.exists ? [].concat(ca.data().uids || []).map(x => String(x).trim()) : [];
+      S.diag = { adminsReadable: ca.exists };
+      if (ids.includes(S.uid)) { await db.doc('roles/' + S.uid).set({ role: 'admin', approved: true, by: S.uid, at: now() }); rs = await db.doc('roles/' + S.uid).get(); }
     }
     S.role = rs.exists ? rs.data().role || 'eleve' : 'eleve';
     S.isOwner = S.role === 'admin';
@@ -634,6 +636,7 @@ function renderSignup(main) {
       `<div><label for="su-s">École</label><select id="su-s">${schools.map(([id, s]) => `<option value="${esc(id)}">${esc(s.name)}</option>`).join('')}</select></div>`}
       ${adm ? '' : `<div><label for="su-c">Code de classe (facultatif)</label><input id="su-c" placeholder="Donné par votre professeur" autocomplete="off" style="text-transform:uppercase"></div>`}
       <label class="choice"><input type="checkbox" id="su-ok" required> <span>J'ai lu la <a href="confidentialite.html" target="_blank" rel="noopener">politique de confidentialité</a> et j'accepte qu'Abaque enregistre mon prénom, mon nom, mon adresse e-mail et mon travail scolaire. <span class="mut sm">(Si tu es mineur, parles-en avec tes parents.)</span></span></label>
+      ${!adm ? `<details class="sm"><summary>Vous êtes l'administrateur de l'école ?</summary><p class="mut">Votre identifiant (UID) : <code style="user-select:all">${esc(S.uid)}</code><br>Document <code>config/admins</code> : ${S.diag && S.diag.adminsReadable ? 'lu, mais cet UID n\'y figure pas' : 'introuvable ou illisible (règles non publiées, document absent, ou UID absent de la liste)'}.<br>Dans la console Firebase, Firestore → <code>config/admins</code>, le champ <code>uids</code> doit contenir exactement cet UID. Rechargez ensuite la page.</p></details>` : ''}
       <div class="row"><button class="btn p" ${noSchool && !adm ? 'disabled' : ''}>Créer mon profil</button><button type="button" class="btn" id="su-ss">Se connecter via Smartschool</button><button type="button" class="btn" id="su-out">Se déconnecter</button></div>
     </form></div>`;
   $('#su-ss').onclick = smartschoolInfo;

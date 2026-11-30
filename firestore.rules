@@ -56,8 +56,10 @@ service cloud.firestore {
 
     // ---------- Configuration : premier administrateur ----------
     // Le document config/admins { uids: ["..."] } se crée à la main dans la console Firebase.
+    // uids : un tableau d'identifiants (un simple texte est aussi accepté)
+    function listedAdmin(d) { return d.uids is list ? me() in d.uids : d.uids == me(); }
     match /config/admins {
-      allow read: if signedIn() && me() in resource.data.uids;
+      allow read: if signedIn() && listedAdmin(resource.data);
       allow write: if false;
     }
 
@@ -68,7 +70,7 @@ service cloud.firestore {
         // amorçage : une personne listée dans config/admins se donne le rôle administrateur
         || (signedIn() && me() == u && request.resource.data.role == 'admin'
             && exists(/databases/$(database)/documents/config/admins)
-            && me() in get(/databases/$(database)/documents/config/admins).data.uids);
+            && listedAdmin(get(/databases/$(database)/documents/config/admins).data));
       allow delete: if isAdmin();
     }
 

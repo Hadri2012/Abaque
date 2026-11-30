@@ -226,7 +226,9 @@ async function boot() {
     let rs = await db.doc('roles/' + S.uid).get();
     if (!rs.exists) {
       const ca = await db.doc('config/admins').get();
-      if (ca.exists && (ca.data().uids || []).includes(S.uid)) { await db.doc('roles/' + S.uid).set({ role: 'admin', approved: true, by: S.uid, at: now() }); rs = await db.doc('roles/' + S.uid).get(); }
+      const ids = ca.exists ? [].concat(ca.data().uids || []).map(x => String(x).trim()) : [];
+      S.diag = { adminsReadable: ca.exists };
+      if (ids.includes(S.uid)) { await db.doc('roles/' + S.uid).set({ role: 'admin', approved: true, by: S.uid, at: now() }); rs = await db.doc('roles/' + S.uid).get(); }
     }
     S.role = rs.exists ? rs.data().role || 'eleve' : 'eleve';
     S.isOwner = S.role === 'admin';

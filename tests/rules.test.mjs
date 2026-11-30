@@ -24,6 +24,7 @@ beforeEach(async () => {
     const db = ctx.firestore();
     const s = (p, d) => setDoc(doc(db, p), d);
     await s('config/admins', { uids: ['A'] });
+    await s('config/admins2', { uids: 'A' });
     await s('roles/A', { role: 'admin', approved: true });
     await s('roles/P', { role: 'prof', approved: true });
     await s('roles/Q', { role: 'prof', approved: true });
@@ -321,4 +322,10 @@ test("requêtes de l'administrateur acceptées par les règles", async () => {
 test("le professeur synchronise les professeurs d'un élève et partage les réponses", async () => {
   await assertSucceeds(setDoc(doc(as('P'), 'profiles/E'), { classIds: [], teachersBy: { c1: [] }, teacherUids: [] }, { merge: true }));
   await assertSucceeds(setDoc(doc(as('P'), 'answers/x1'), { shared: ['c1'] }, { merge: true }));
+});
+test("amorçage : uids accepté aussi sous forme de texte", async () => {
+  await env.withSecurityRulesDisabled(c => setDoc(doc(c.firestore(), 'config/admins'), { uids: 'B' }));
+  await assertSucceeds(getDoc(doc(as('B'), 'config/admins')));
+  await assertSucceeds(setDoc(doc(as('B'), 'roles/B'), { role: 'admin' }));
+  await assertFails(setDoc(doc(as('E'), 'roles/E'), { role: 'admin' }));
 });
